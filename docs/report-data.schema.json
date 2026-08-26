@@ -1,0 +1,576 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-report-workbench.local/schemas/report-data.schema.json",
+  "title": "AI报告工作台周报中间层数据",
+  "description": "医院周报的展示无关中间层。比率统一保存为0到1之间的小数；无可靠来源的数据必须为null，不得用0代替。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "basicInfo",
+    "callOverview",
+    "answerWithin20Seconds",
+    "satisfaction",
+    "aiAutoResolution",
+    "hotIntents",
+    "knowledgeBase",
+    "newQuestions"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.1.0",
+      "description": "report-data结构版本。",
+      "x-dataSource": "系统配置",
+      "x-isCalculated": false,
+      "x-formula": null,
+      "x-nullable": false
+    },
+    "basicInfo": { "$ref": "#/$defs/basicInfo" },
+    "callOverview": { "$ref": "#/$defs/callOverview" },
+    "answerWithin20Seconds": { "$ref": "#/$defs/answerWithin20Seconds" },
+    "satisfaction": { "$ref": "#/$defs/satisfaction" },
+    "aiAutoResolution": { "$ref": "#/$defs/aiAutoResolution" },
+    "hotIntents": { "$ref": "#/$defs/hotIntents" },
+    "knowledgeBase": { "$ref": "#/$defs/knowledgeBase" },
+    "newQuestions": {
+      "type": "array",
+      "description": "本期新增问题外部输入；未提供时为空数组，展示层负责显示“暂无新增问题”。",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "一条外部传入的本期新增问题原文。"
+      },
+      "x-dataSource": "外部输入，不从任何Excel或历史HTML推断",
+      "x-isCalculated": false,
+      "x-formula": null,
+      "x-nullable": false
+    }
+  },
+  "$defs": {
+    "nullableNonNegativeInteger": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "nullableNumber": {
+      "type": ["number", "null"]
+    },
+    "nullableRate": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "basicInfo": {
+      "type": "object",
+      "description": "报告客户、周期和数据源文件信息。",
+      "additionalProperties": false,
+      "required": ["clientName", "reportPeriod", "sourceFiles"],
+      "properties": {
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "客户或医院名称。",
+          "x-dataSource": "AI读取数据表 / 极联云+AI / 酒店名称；也可由生成任务显式传入",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": false
+        },
+        "reportPeriod": { "$ref": "#/$defs/reportPeriod" },
+        "sourceFiles": { "$ref": "#/$defs/sourceFiles" }
+      }
+    },
+    "reportPeriod": {
+      "type": "object",
+      "description": "报告起止日期和已格式化的展示文本。",
+      "additionalProperties": false,
+      "required": ["startDate", "endDate", "displayText"],
+      "properties": {
+        "startDate": {
+          "type": "string",
+          "format": "date",
+          "description": "报告周期开始日期。",
+          "x-dataSource": "AI读取数据表 / 本期按日数据日期",
+          "x-isCalculated": true,
+          "x-formula": "本期所有已校验按日数据中的最早日期",
+          "x-nullable": false
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date",
+          "description": "报告周期结束日期。",
+          "x-dataSource": "AI读取数据表 / 本期按日数据日期",
+          "x-isCalculated": true,
+          "x-formula": "本期所有已校验按日数据中的最晚日期",
+          "x-nullable": false
+        },
+        "displayText": {
+          "type": "string",
+          "description": "供模板直接展示的报告周期文本。",
+          "x-dataSource": "reportPeriod.startDate、reportPeriod.endDate",
+          "x-isCalculated": true,
+          "x-formula": "startDate格式化为M.D + '—' + endDate格式化为M.D",
+          "x-nullable": false
+        }
+      }
+    },
+    "sourceFiles": {
+      "type": "object",
+      "description": "生成本份report-data所使用的源文件名，用于追溯。",
+      "additionalProperties": false,
+      "required": ["mainDataWorkbook", "hotIntentWorkbook", "knowledgeBaseWorkbook"],
+      "properties": {
+        "mainDataWorkbook": {
+          "type": ["string", "null"],
+          "description": "通话、满意度和AI指标来源工作簿文件名。",
+          "x-dataSource": "生成任务上传文件元数据",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": true
+        },
+        "hotIntentWorkbook": {
+          "type": ["string", "null"],
+          "description": "热门意图来源工作簿文件名。",
+          "x-dataSource": "生成任务上传文件元数据",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": true
+        },
+        "knowledgeBaseWorkbook": {
+          "type": ["string", "null"],
+          "description": "AI知识库来源工作簿文件名。",
+          "x-dataSource": "生成任务上传文件元数据",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": true
+        }
+      }
+    },
+    "callOverview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "dailyTrend", "weekOverWeek"],
+      "description": "通话总览。HTML只读取已汇总结果，不再执行求和或比率计算。",
+      "properties": {
+        "summary": { "$ref": "#/$defs/callSummary" },
+        "dailyTrend": {
+          "type": "array",
+          "description": "报告周期内按自然日排列的通话趋势。",
+          "items": { "$ref": "#/$defs/callDailyPoint" },
+          "x-dataSource": "AI读取数据表 / 数据汇总、总话量及接通率 / 日期及对应日指标",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": false
+        },
+        "weekOverWeek": {
+          "type": "array",
+          "description": "通话指标环比列表；每个指标由metricKey唯一标识。",
+          "items": { "$ref": "#/$defs/metricComparison" },
+          "x-dataSource": "AI读取数据表 / 数据汇总、总话量及接通率、极联云+AI / 本期、上期指标",
+          "x-isCalculated": true,
+          "x-formula": "逐指标生成currentValue、previousValue、absoluteChange和changeRate",
+          "x-nullable": false
+        }
+      }
+    },
+    "callSummary": {
+      "type": "object",
+      "description": "报告周期通话核心指标汇总。",
+      "additionalProperties": false,
+      "required": [
+        "totalInboundCalls",
+        "switchboardExternalInboundCalls",
+        "inbound400Calls",
+        "transferTo400ServiceCenterCalls",
+        "transferToOfficeExtensionCalls",
+        "afterHoursTransferToLogisticsCalls",
+        "hangupAfterWelcomeCalls",
+        "serviceCenterInboundCalls",
+        "serviceCenterAnsweredCalls",
+        "overallInboundAnswerRate",
+        "manualInboundCalls",
+        "manualAnsweredCalls",
+        "manualAnswerRate",
+        "outboundCalls",
+        "outboundAnsweredCalls",
+        "outboundAnswerRate",
+        "averageCallDurationSeconds"
+      ],
+      "properties": {
+        "totalInboundCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "总呼入电话量。",
+          "x-dataSource": "AI读取数据表 / 数据汇总 / 当周总呼入电话量",
+          "x-isCalculated": true,
+          "x-formula": "switchboardExternalInboundCalls + inbound400Calls",
+          "x-nullable": true
+        },
+        "switchboardExternalInboundCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "总机外线呼入量。",
+          "x-dataSource": "AI读取数据表 / 数据汇总 / 总机（当周总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日总机呼入量求和",
+          "x-nullable": true
+        },
+        "inbound400Calls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "400呼入量。",
+          "x-dataSource": "AI读取数据表 / 数据汇总 / 80010003tr（当周总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日400呼入量求和",
+          "x-nullable": true
+        },
+        "transferTo400ServiceCenterCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "转400服务中心电话量。",
+          "x-dataSource": "AI读取数据表 / 数据汇总 / 80010005tr（当周总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日转400服务中心量求和",
+          "x-nullable": true
+        },
+        "transferToOfficeExtensionCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "转办公分机电话量。",
+          "x-dataSource": "AI读取数据表 / 数据汇总 / 按2转办公分机（当周总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日转办公分机量求和",
+          "x-nullable": true
+        },
+        "afterHoursTransferToLogisticsCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "非工作时间转后勤总机电话量。",
+          "x-dataSource": "AI读取数据表 / 数据汇总 / 按0转总机（当周总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日非工作时间转后勤总机量求和",
+          "x-nullable": true
+        },
+        "hangupAfterWelcomeCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "欢迎语后挂机电话量。",
+          "x-dataSource": "AI读取数据表 / 数据汇总 / 欢迎语后挂机（当周总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日欢迎语后挂机量求和",
+          "x-nullable": true
+        },
+        "serviceCenterInboundCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "400服务中心呼入量。",
+          "x-dataSource": "AI读取数据表 / 总话量及接通率 / 总话量（总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日400服务中心总话量求和",
+          "x-nullable": true
+        },
+        "serviceCenterAnsweredCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "400服务中心接通量。",
+          "x-dataSource": "AI读取数据表 / 总话量及接通率 / 接通（总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日400服务中心接通量求和",
+          "x-nullable": true
+        },
+        "overallInboundAnswerRate": {
+          "$ref": "#/$defs/nullableRate",
+          "description": "400服务中心整体接通率。",
+          "x-dataSource": "AI读取数据表 / 总话量及接通率 / 接通率（总计）",
+          "x-isCalculated": true,
+          "x-formula": "serviceCenterAnsweredCalls / serviceCenterInboundCalls；分母为0或缺失时为null",
+          "x-nullable": true
+        },
+        "manualInboundCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "人工接入电话量。",
+          "x-dataSource": "AI读取数据表 / 总话量及接通率 / 人工接通电话总量（总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日人工接入电话量求和",
+          "x-nullable": true
+        },
+        "manualAnsweredCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "人工接通电话量。",
+          "x-dataSource": "AI读取数据表 / 总话量及接通率 / 人工接通电话量（总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日人工接通电话量求和",
+          "x-nullable": true
+        },
+        "manualAnswerRate": {
+          "$ref": "#/$defs/nullableRate",
+          "description": "人工接通率。",
+          "x-dataSource": "AI读取数据表 / 总话量及接通率 / 人工接通率（总计）",
+          "x-isCalculated": true,
+          "x-formula": "manualAnsweredCalls / manualInboundCalls；分母为0或缺失时为null",
+          "x-nullable": true
+        },
+        "outboundCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "呼出电话量。",
+          "x-dataSource": "AI读取数据表 / 总话量及接通率 / 呼出总话量（总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日呼出总话量求和",
+          "x-nullable": true
+        },
+        "outboundAnsweredCalls": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "呼出接通量。",
+          "x-dataSource": "AI读取数据表 / 总话量及接通率 / 呼出接通（总计）",
+          "x-isCalculated": true,
+          "x-formula": "报告周期内每日呼出接通量求和",
+          "x-nullable": true
+        },
+        "outboundAnswerRate": {
+          "$ref": "#/$defs/nullableRate",
+          "description": "呼出接通率。",
+          "x-dataSource": "AI读取数据表 / 总话量及接通率 / 呼出接通率（总计）",
+          "x-isCalculated": true,
+          "x-formula": "outboundAnsweredCalls / outboundCalls；分母为0或缺失时为null",
+          "x-nullable": true
+        },
+        "averageCallDurationSeconds": {
+          "$ref": "#/$defs/nullableNonNegativeInteger",
+          "description": "平均通话时长，单位秒。",
+          "x-dataSource": "AI读取数据表 / 极联云+AI / 平均通话时长",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": true
+        }
+      }
+    },
+    "callDailyPoint": {
+      "type": "object",
+      "description": "某一自然日的通话趋势数据点。",
+      "additionalProperties": false,
+      "required": [
+        "date",
+        "totalInboundCalls",
+        "switchboardExternalInboundCalls",
+        "inbound400Calls",
+        "serviceCenterInboundCalls",
+        "serviceCenterAnsweredCalls",
+        "overallInboundAnswerRate",
+        "manualInboundCalls",
+        "manualAnsweredCalls",
+        "manualAnswerRate",
+        "outboundCalls",
+        "outboundAnsweredCalls",
+        "outboundAnswerRate"
+      ],
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date",
+          "description": "自然日。",
+          "x-dataSource": "AI读取数据表 / 数据汇总、总话量及接通率 / 日期",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": false
+        },
+        "totalInboundCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日总呼入电话量。", "x-dataSource": "AI读取数据表 / 数据汇总 / 总机、80010003tr", "x-isCalculated": true, "x-formula": "switchboardExternalInboundCalls + inbound400Calls", "x-nullable": true },
+        "switchboardExternalInboundCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日总机外线呼入量。", "x-dataSource": "AI读取数据表 / 数据汇总 / 总机", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "inbound400Calls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日400呼入量。", "x-dataSource": "AI读取数据表 / 数据汇总 / 80010003tr", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "serviceCenterInboundCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日400服务中心呼入量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 总话量", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "serviceCenterAnsweredCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日400服务中心接通量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 接通", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "overallInboundAnswerRate": { "$ref": "#/$defs/nullableRate", "description": "当日400服务中心整体接通率。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 接通率", "x-isCalculated": true, "x-formula": "serviceCenterAnsweredCalls / serviceCenterInboundCalls", "x-nullable": true },
+        "manualInboundCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日人工接入电话量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 人工接通电话总量", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "manualAnsweredCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日人工接通电话量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 人工接通电话量", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "manualAnswerRate": { "$ref": "#/$defs/nullableRate", "description": "当日人工接通率。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 人工接通率", "x-isCalculated": true, "x-formula": "manualAnsweredCalls / manualInboundCalls", "x-nullable": true },
+        "outboundCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日呼出电话量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 呼出总话量", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "outboundAnsweredCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日呼出接通量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 呼出接通", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "outboundAnswerRate": { "$ref": "#/$defs/nullableRate", "description": "当日呼出接通率。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 呼出接通率", "x-isCalculated": true, "x-formula": "outboundAnsweredCalls / outboundCalls", "x-nullable": true }
+      }
+    },
+    "metricComparison": {
+      "type": "object",
+      "description": "一个指标的本期、上期和环比结果。",
+      "additionalProperties": false,
+      "required": ["metricKey", "label", "unit", "currentValue", "previousValue", "absoluteChange", "changeRate", "direction", "displayText"],
+      "properties": {
+        "metricKey": {
+          "type": "string",
+          "description": "被比较指标的稳定英文键。",
+          "x-dataSource": "系统字段映射",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": false
+        },
+        "label": {
+          "type": "string",
+          "description": "指标中文展示名。",
+          "x-dataSource": "系统字段字典",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": false
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["count", "rate", "seconds"],
+          "description": "指标单位：次数、比率或秒。",
+          "x-dataSource": "系统字段字典",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": false
+        },
+        "currentValue": { "$ref": "#/$defs/nullableNumber", "description": "本期指标值。", "x-dataSource": "对应指标本期值", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "previousValue": { "$ref": "#/$defs/nullableNumber", "description": "上期指标值。", "x-dataSource": "对应指标上期值", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "absoluteChange": { "$ref": "#/$defs/nullableNumber", "description": "本期与上期的绝对差值。", "x-dataSource": "currentValue、previousValue", "x-isCalculated": true, "x-formula": "currentValue - previousValue；任一值缺失时为null", "x-nullable": true },
+        "changeRate": { "$ref": "#/$defs/nullableNumber", "description": "环比变化率，可为负数。", "x-dataSource": "currentValue、previousValue", "x-isCalculated": true, "x-formula": "(currentValue - previousValue) / previousValue；上期为0或缺失时为null", "x-nullable": true },
+        "direction": { "type": "string", "enum": ["up", "down", "same", "notAvailable"], "description": "环比方向。", "x-dataSource": "changeRate", "x-isCalculated": true, "x-formula": "changeRate大于0为up，小于0为down，等于0为same，null为notAvailable", "x-nullable": false },
+        "displayText": { "type": ["string", "null"], "description": "供HTML直接展示的环比文本。", "x-dataSource": "changeRate、direction", "x-isCalculated": true, "x-formula": "方向符号 + 变化率百分比；changeRate为null时可为null", "x-nullable": true }
+      }
+    },
+    "answerWithin20Seconds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["within20SecondsCalls", "denominatorManualCalls", "currentRate", "previousRate", "absoluteChange", "changeRate", "direction", "displayText", "dailyTrend"],
+      "description": "20秒接通率专题指标。",
+      "properties": {
+        "within20SecondsCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "本期20秒内接通量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 20秒内（总计）", "x-isCalculated": true, "x-formula": "报告周期内每日20秒内接通量求和", "x-nullable": true },
+        "denominatorManualCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "20秒接通率分母，即人工接入电话总量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 人工接通总量（总计）", "x-isCalculated": true, "x-formula": "报告周期内每日人工接入电话量求和；不得使用AI解决会话数", "x-nullable": true },
+        "currentRate": { "$ref": "#/$defs/nullableRate", "description": "本期20秒接通率。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 20s接通率（总计）", "x-isCalculated": true, "x-formula": "within20SecondsCalls / denominatorManualCalls；分母为0或缺失时为null", "x-nullable": true },
+        "previousRate": { "$ref": "#/$defs/nullableRate", "description": "上期20秒接通率。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 20s接通率上期（本周录入）", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "absoluteChange": { "$ref": "#/$defs/nullableNumber", "description": "20秒接通率与上期的百分点差（以0到1小数表示）。", "x-dataSource": "currentRate、previousRate", "x-isCalculated": true, "x-formula": "currentRate - previousRate", "x-nullable": true },
+        "changeRate": { "$ref": "#/$defs/nullableNumber", "description": "20秒接通率环比变化率。", "x-dataSource": "currentRate、previousRate", "x-isCalculated": true, "x-formula": "(currentRate - previousRate) / previousRate；上期为0或缺失时为null", "x-nullable": true },
+        "direction": { "type": "string", "enum": ["up", "down", "same", "notAvailable"], "description": "20秒接通率环比方向。", "x-dataSource": "changeRate", "x-isCalculated": true, "x-formula": "按changeRate正负判断", "x-nullable": false },
+        "displayText": { "type": ["string", "null"], "description": "供模板直接展示的20秒接通率环比文本。", "x-dataSource": "changeRate、direction", "x-isCalculated": true, "x-formula": "方向符号 + 环比百分比", "x-nullable": true },
+        "dailyTrend": { "type": "array", "description": "报告周期内20秒接通率按日趋势。", "items": { "$ref": "#/$defs/answerWithin20SecondsDailyPoint" }, "x-dataSource": "AI读取数据表 / 总话量及接通率 / 日期、20秒内、人工接通总量、20s接通率", "x-isCalculated": false, "x-formula": null, "x-nullable": false }
+      }
+    },
+    "answerWithin20SecondsDailyPoint": {
+      "type": "object",
+      "description": "某一自然日的20秒接通率数据点。",
+      "additionalProperties": false,
+      "required": ["date", "within20SecondsCalls", "denominatorManualCalls", "rate"],
+      "properties": {
+        "date": { "type": "string", "format": "date", "description": "自然日。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 日期", "x-isCalculated": false, "x-formula": null, "x-nullable": false },
+        "within20SecondsCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日20秒内接通量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 20秒内", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "denominatorManualCalls": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日人工接入电话总量。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 人工接通总量", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "rate": { "$ref": "#/$defs/nullableRate", "description": "当日20秒接通率。", "x-dataSource": "AI读取数据表 / 总话量及接通率 / 20s接通率", "x-isCalculated": true, "x-formula": "within20SecondsCalls / denominatorManualCalls", "x-nullable": true }
+      }
+    },
+    "satisfaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["responseCount", "positiveCount"],
+      "description": "满意度数据；V1只保存参评数和好评数，不派生好评率。",
+      "properties": {
+        "responseCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "参评数。", "x-dataSource": "AI读取数据表 / 极联云+AI / 参评数", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "positiveCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "好评数。", "x-dataSource": "AI读取数据表 / 极联云+AI / 好评数", "x-isCalculated": false, "x-formula": null, "x-nullable": true }
+      }
+    },
+    "aiAutoResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["aiSessions", "fullyResolvedSessions", "currentRate", "previousRate", "absoluteChange", "changeRate", "direction", "displayText", "dailyTrend", "monthlyTrend"],
+      "description": "AI全自动解决率及日/月趋势。",
+      "properties": {
+        "aiSessions": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "AI接入会话量。", "x-dataSource": "AI读取数据表 / AI全自动化率 / AI接入会话总数（本期汇总）", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "fullyResolvedSessions": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "AI全自动解决会话量。", "x-dataSource": "AI读取数据表 / AI全自动化率 / 全自动解决会话数（本期汇总）", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "currentRate": { "$ref": "#/$defs/nullableRate", "description": "本期AI全自动解决率。", "x-dataSource": "AI读取数据表 / AI全自动化率 / 全自动解决会话占比（本期汇总）", "x-isCalculated": true, "x-formula": "fullyResolvedSessions / aiSessions；分母为0或缺失时为null", "x-nullable": true },
+        "previousRate": { "$ref": "#/$defs/nullableRate", "description": "上期AI全自动解决率。", "x-dataSource": "AI读取数据表 / AI全自动化率 / 全自动解决会话占比（上期）", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "absoluteChange": { "$ref": "#/$defs/nullableNumber", "description": "AI全自动解决率与上期的百分点差（以0到1小数表示）。", "x-dataSource": "currentRate、previousRate", "x-isCalculated": true, "x-formula": "currentRate - previousRate", "x-nullable": true },
+        "changeRate": { "$ref": "#/$defs/nullableNumber", "description": "AI全自动解决率环比变化率。", "x-dataSource": "currentRate、previousRate", "x-isCalculated": true, "x-formula": "(currentRate - previousRate) / previousRate；上期为0或缺失时为null", "x-nullable": true },
+        "direction": { "type": "string", "enum": ["up", "down", "same", "notAvailable"], "description": "AI全自动解决率环比方向。", "x-dataSource": "changeRate", "x-isCalculated": true, "x-formula": "按changeRate正负判断", "x-nullable": false },
+        "displayText": { "type": ["string", "null"], "description": "供模板直接展示的AI全自动解决率环比文本。", "x-dataSource": "changeRate、direction", "x-isCalculated": true, "x-formula": "方向符号 + 环比百分比", "x-nullable": true },
+        "dailyTrend": { "type": "array", "description": "报告周期内AI接入量、全自动解决量和解决率按日趋势。", "items": { "$ref": "#/$defs/aiResolutionDailyPoint" }, "x-dataSource": "AI读取数据表 / AI全自动化率 / 时间、AI接入会话总数、全自动解决会话数、全自动解决会话占比", "x-isCalculated": false, "x-formula": null, "x-nullable": false },
+        "monthlyTrend": { "type": "array", "description": "AI全自动解决率月度趋势，按月份升序。", "items": { "$ref": "#/$defs/monthlyRatePoint" }, "x-dataSource": "AI读取数据表 / 全自动解决率月度 / 月份、解决率", "x-isCalculated": false, "x-formula": null, "x-nullable": false }
+      }
+    },
+    "aiResolutionDailyPoint": {
+      "type": "object",
+      "description": "某一自然日的AI全自动解决数据点。",
+      "additionalProperties": false,
+      "required": ["date", "aiSessions", "fullyResolvedSessions", "rate"],
+      "properties": {
+        "date": { "type": "string", "format": "date", "description": "自然日。", "x-dataSource": "AI读取数据表 / AI全自动化率 / 时间", "x-isCalculated": false, "x-formula": null, "x-nullable": false },
+        "aiSessions": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日AI接入会话量。", "x-dataSource": "AI读取数据表 / AI全自动化率 / AI接入会话总数", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "fullyResolvedSessions": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "当日AI全自动解决会话量。", "x-dataSource": "AI读取数据表 / AI全自动化率 / 全自动解决会话数", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "rate": { "$ref": "#/$defs/nullableRate", "description": "当日AI全自动解决率。", "x-dataSource": "AI读取数据表 / AI全自动化率 / 全自动解决会话占比", "x-isCalculated": true, "x-formula": "fullyResolvedSessions / aiSessions；分母为0或缺失时为null", "x-nullable": true }
+      }
+    },
+    "monthlyRatePoint": {
+      "type": "object",
+      "description": "某一月份的AI全自动解决率数据点。",
+      "additionalProperties": false,
+      "required": ["month", "rate"],
+      "properties": {
+        "month": { "type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$", "description": "月份，格式YYYY-MM。", "x-dataSource": "AI读取数据表 / 全自动解决率月度 / 月份", "x-isCalculated": false, "x-formula": null, "x-nullable": false },
+        "rate": { "$ref": "#/$defs/nullableRate", "description": "该月AI全自动解决率。", "x-dataSource": "AI读取数据表 / 全自动解决率月度 / 解决率", "x-isCalculated": false, "x-formula": null, "x-nullable": true }
+      }
+    },
+    "hotIntents": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["totalValidIntentCount", "totalHitCount", "top20", "top3", "longTail"],
+      "description": "热门意图汇总及展示切片。",
+      "properties": {
+        "totalValidIntentCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "清洗并汇总后的有效意图总数。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 第2行有效意图数或明细行数", "x-isCalculated": true, "x-formula": "全部有效意图明细数量", "x-nullable": true },
+        "totalHitCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "全部有效意图总命中次数。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 第2行清洗后总命中次数或命中次数列", "x-isCalculated": true, "x-formula": "全部有效意图hitCount求和", "x-nullable": true },
+        "top20": { "type": "array", "maxItems": 20, "description": "按本周排名截取的前20条；有效意图不足20时输出实际条数。", "items": { "$ref": "#/$defs/intentItem" }, "x-dataSource": "热门意图工作簿 / Top意图排行 / 本周排名1至20", "x-isCalculated": true, "x-formula": "全部意图按rank升序取前20条", "x-nullable": false },
+        "top3": { "type": "array", "maxItems": 3, "description": "供摘要区直接展示的前三条。", "items": { "$ref": "#/$defs/intentItem" }, "x-dataSource": "hotIntents.top20", "x-isCalculated": true, "x-formula": "top20按rank升序取前3条", "x-nullable": false },
+        "longTail": { "$ref": "#/$defs/longTail" }
+      }
+    },
+    "intentItem": {
+      "type": "object",
+      "description": "一条热门意图排名记录。",
+      "additionalProperties": false,
+      "required": ["rank", "intentName", "hitCount", "share", "rankChange"],
+      "properties": {
+        "rank": { "type": "integer", "minimum": 1, "description": "本周排名。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 本周排名", "x-isCalculated": false, "x-formula": null, "x-nullable": false },
+        "intentName": { "type": "string", "description": "意图名称。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 意图名称", "x-isCalculated": false, "x-formula": null, "x-nullable": false },
+        "hitCount": { "type": "integer", "minimum": 0, "description": "意图命中次数。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 命中次数", "x-isCalculated": false, "x-formula": null, "x-nullable": false },
+        "share": { "$ref": "#/$defs/nullableRate", "description": "意图命中次数占全部有效意图总命中次数的比例。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 占比", "x-isCalculated": true, "x-formula": "hitCount / hotIntents.totalHitCount", "x-nullable": true },
+        "rankChange": { "$ref": "#/$defs/rankChange" }
+      }
+    },
+    "rankChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "value", "displayText"],
+      "description": "结构化排名变化，避免HTML解析箭头文本。",
+      "properties": {
+        "type": { "type": "string", "enum": ["up", "down", "same", "new", "notApplicable"], "description": "排名变化类型。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 排名变化", "x-isCalculated": true, "x-formula": "解析↑、↓、—、新上榜或空值", "x-nullable": false },
+        "value": { "type": ["integer", "null"], "minimum": 0, "description": "上升或下降的名次数；非数值类型为null。", "x-dataSource": "排名变化文本", "x-isCalculated": true, "x-formula": "提取排名变化文本中的非负整数", "x-nullable": true },
+        "displayText": { "type": ["string", "null"], "description": "供HTML直接展示的排名变化文本。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 排名变化", "x-isCalculated": false, "x-formula": null, "x-nullable": true }
+      }
+    },
+    "longTail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startRank", "intentCount", "hitCount", "share", "items"],
+      "description": "第21名及以后意图的合计统计。",
+      "properties": {
+        "startRank": { "type": "integer", "const": 21, "description": "长尾统计起始排名。", "x-dataSource": "系统规则", "x-isCalculated": false, "x-formula": null, "x-nullable": false },
+        "intentCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "长尾意图数量。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 本周排名21及以后", "x-isCalculated": true, "x-formula": "max(totalValidIntentCount - 20, 0)", "x-nullable": true },
+        "hitCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "长尾意图命中次数合计。", "x-dataSource": "热门意图工作簿 / Top意图排行 / 排名21及以后命中次数", "x-isCalculated": true, "x-formula": "排名21及以后hitCount求和", "x-nullable": true },
+        "share": { "$ref": "#/$defs/nullableRate", "description": "长尾命中次数占全部有效意图命中次数的比例。", "x-dataSource": "longTail.hitCount、hotIntents.totalHitCount", "x-isCalculated": true, "x-formula": "longTail.hitCount / totalHitCount；分母为0或缺失时为null", "x-nullable": true },
+        "items": { "type": "array", "description": "本周排名第21名及以后的全部有效意图，保持原排名顺序。", "items": { "$ref": "#/$defs/intentItem" }, "x-dataSource": "热门意图工作簿 / Top意图排行 / 本周排名21及以后", "x-isCalculated": true, "x-formula": "筛选rank >= 21的全部有效意图，不重新计算排名变化", "x-nullable": false }
+      }
+    },
+    "knowledgeBase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["totalEntries", "newEntryCount", "adjustedEntryCount", "items"],
+      "description": "AI知识库概览及明细。items保存知识库有效条目全集，并用状态标记本周期新增或调整项。",
+      "properties": {
+        "totalEntries": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "知识库有效条目总数。", "x-dataSource": "AI知识库工作簿 / Sheet1 / 意图名称非空行", "x-isCalculated": true, "x-formula": "意图名称非空的有效FAQ条目数", "x-nullable": true },
+        "newEntryCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "本周期新增知识库条目数。", "x-dataSource": "AI知识库工作簿 / Sheet1 / 状态字段；当前样例无状态字段", "x-isCalculated": true, "x-formula": "items中isNew=true的条目数；无法识别状态时为0但status保留null", "x-nullable": true },
+        "adjustedEntryCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "本周期调整知识库条目数。", "x-dataSource": "AI知识库工作簿 / Sheet1 / 状态字段；当前样例无状态字段", "x-isCalculated": true, "x-formula": "items中isAdjusted=true的条目数；无法识别状态时为0但status保留null", "x-nullable": true },
+        "items": { "type": "array", "description": "知识库有效条目全集；原始问答不得改写。", "items": { "$ref": "#/$defs/knowledgeBaseItem" }, "x-dataSource": "AI知识库工作簿 / Sheet1 / 序号、意图名称、回复答案及可选状态、备注", "x-isCalculated": false, "x-formula": null, "x-nullable": false }
+      }
+    },
+    "knowledgeBaseItem": {
+      "type": "object",
+      "description": "一条知识库原始问答及其变更标记。",
+      "additionalProperties": false,
+      "required": ["sequenceNumber", "originalQuestion", "originalAnswer", "status", "remark", "isNew", "isAdjusted"],
+      "properties": {
+        "sequenceNumber": { "type": ["integer", "null"], "minimum": 1, "description": "知识库原始序号。", "x-dataSource": "AI知识库工作簿 / Sheet1 / 序号", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "originalQuestion": { "type": ["string", "null"], "description": "知识库原始问题或意图名称，不做改写。", "x-dataSource": "AI知识库工作簿 / Sheet1 / 意图名称", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "originalAnswer": { "type": ["string", "null"], "description": "知识库原始回复答案，必须保留原文。", "x-dataSource": "AI知识库工作簿 / Sheet1 / 回复答案", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "status": { "type": ["string", "null"], "description": "知识库条目原始状态；源文件无该字段时为null。", "x-dataSource": "AI知识库工作簿 / 可选状态字段", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "remark": { "type": ["string", "null"], "description": "知识库条目原始备注；源文件无该字段时为null。", "x-dataSource": "AI知识库工作簿 / 可选备注字段", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "isNew": { "type": "boolean", "description": "该条目是否为本周期新增。", "x-dataSource": "status、remark", "x-isCalculated": true, "x-formula": "status或remark包含“新增”时为true，否则为false", "x-nullable": false },
+        "isAdjusted": { "type": "boolean", "description": "该条目是否为本周期调整。", "x-dataSource": "status、remark", "x-isCalculated": true, "x-formula": "status或remark包含“调整”时为true，否则为false", "x-nullable": false }
+      }
+    }
+  }
+}

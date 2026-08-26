@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="AI 报告工作台——从原始数据到清晰洞察" />
+    <title>AI 报告工作台</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/styles.css?v=0.1.6" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M5 17V9m7 8V5m7 12v-6"/><path d="m4 20 5-5 4 2 7-8"/></svg>
+          </div>
+          <div>
+            <p>AI REPORT</p>
+            <h1>报告工作台</h1>
+          </div>
+        </div>
+
+        <div class="workspace-label">分析模块</div>
+        <nav class="side-nav" aria-label="工作台模块">
+          <button class="nav-item active" type="button" data-view="hot-intent">
+            <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg></span>
+            <span>热门意图分析</span>
+            <span class="nav-indicator"></span>
+          </button>
+          <button class="nav-item" type="button" data-view="unknown-question">
+            <span class="nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.8 9a2.4 2.4 0 0 1 4.65.82c0 1.64-2.45 1.94-2.45 3.68M12 17h.01"/></svg></span>
+            <span class="nav-copy"><b>未知问题分析</b><small>包含知识库匹配能力</small></span>
+            <span class="nav-indicator"></span>
+          </button>
+          <button class="nav-item" type="button" data-view="weekly-report">
+            <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg></span>
+            <span>周报生成</span>
+            <span class="nav-indicator"></span>
+          </button>
+        </nav>
+
+        <div class="sidebar-foot">
+          <div class="local-status">
+            <span class="status-pulse"></span>
+            <div><strong>本地工作区</strong><small>数据仅在本机处理</small></div>
+          </div>
+          <span class="version">MVP · v0.1</span>
+        </div>
+      </aside>
+
+      <div class="main-frame">
+        <header class="topbar">
+          <button class="mobile-menu" type="button" id="mobile-menu" aria-label="打开导航" aria-expanded="false">
+            <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+          <div class="breadcrumb"><span>报告中心</span><b>/</b><strong id="breadcrumb-current">热门意图分析</strong></div>
+          <div class="top-actions">
+            <span class="rules-status ready"><i></i>规则已配置</span>
+            <button class="icon-button" type="button" id="help-button" aria-label="查看数据需求">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.8 9a2.4 2.4 0 0 1 4.65.82c0 1.64-2.45 1.94-2.45 3.68M12 17h.01"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <main class="content">
+          <section class="view active" id="view-hot-intent" aria-labelledby="hot-intent-title">
+            <div class="page-heading">
+              <div>
+                <span class="eyebrow">HOT INTENT INSIGHT</span>
+                <h2 id="hot-intent-title">热门意图分析</h2>
+                <p>对比两个周期的 Excel 数据，识别关注焦点及变化趋势。</p>
+              </div>
+              <button class="secondary-button" type="button" data-open-requirements>
+                <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg>
+                数据需求清单
+              </button>
+            </div>
+
+            <section class="workflow-card" aria-label="分析流程">
+              <div class="workflow-step current"><span>1</span><div><b>上传文件</b><small>选择两个统计周期</small></div></div>
+              <i></i>
+              <div class="workflow-step"><span>2</span><div><b>清洗统计</b><small>按已确认规则处理</small></div></div>
+              <i></i>
+              <div class="workflow-step"><span>3</span><div><b>查看结果</b><small>洞察趋势与变化</small></div></div>
+              <i></i>
+              <div class="workflow-step"><span>4</span><div><b>导出报告</b><small>下载结果 Excel</small></div></div>
+            </section>
+
+            <div class="workspace-grid">
+              <section class="panel upload-panel">
+                <div class="panel-header">
+                  <div><span class="step-number">01</span><div><h3>上传对比文件</h3><p>当前支持 .xlsx 文件</p></div></div>
+                  <span class="privacy-note"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.3 7 10 4.1-1.7 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>本地处理</span>
+                </div>
+
+                <div class="upload-columns">
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot current"></span><div><b>本期数据</b><small>用于统计当前周期</small></div><em>必需</em></div>
+                    <div class="dropzone" data-dropzone="current" tabindex="0" role="button" aria-label="选择本期 Excel">
+                      <input type="file" id="current-file" accept=".xlsx" hidden />
+                      <div class="drop-empty">
+                        <span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span>
+                        <b>拖放文件到这里</b>
+                        <p>或 <u>点击浏览本地文件</u></p>
+                        <small>单个文件不超过 50 MB</small>
+                      </div>
+                      <div class="file-selected" hidden>
+                        <span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span>
+                        <div><b class="file-name"></b><small class="file-size"></small></div>
+                        <button class="remove-file" type="button" aria-label="移除本期文件"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot previous"></span><div><b>上期数据</b><small>用于生成周期对比</small></div><em>必需</em></div>
+                    <div class="dropzone" data-dropzone="previous" tabindex="0" role="button" aria-label="选择上期 Excel">
+                      <input type="file" id="previous-file" accept=".xlsx" hidden />
+                      <div class="drop-empty">
+                        <span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span>
+                        <b>拖放文件到这里</b>
+                        <p>或 <u>点击浏览本地文件</u></p>
+                        <small>单个文件不超过 50 MB</small>
+                      </div>
+                      <div class="file-selected" hidden>
+                        <span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span>
+                        <div><b class="file-name"></b><small class="file-size"></small></div>
+                        <button class="remove-file" type="button" aria-label="移除上期文件"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="period-fields" aria-labelledby="period-title">
+                  <div class="period-copy"><b id="period-title">本期报告周期</b><small>仅用于生成Excel标题，不参与数据计算</small></div>
+                  <label><span>开始日期</span><input type="date" id="start-date" /></label>
+                  <span class="period-separator">至</span>
+                  <label><span>结束日期</span><input type="date" id="end-date" /></label>
+                </div>
+
+                <div class="rule-callout ready">
+                  <div class="callout-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></div>
+                  <div><b>正式处理规则已配置</b><p>网页分析和Excel下载均直接调用已验证的同一套Python处理模块。</p></div>
+                  <button type="button" data-open-requirements>查看数据要求 <span>→</span></button>
+                </div>
+
+                <div class="analysis-error" id="analysis-error" role="alert" hidden></div>
+
+                <div class="panel-actions">
+                  <p id="file-readiness"><span>0 / 4</span> 项输入已完成</p>
+                  <button class="primary-button" type="button" id="analyze-button" disabled>
+                    <svg viewBox="0 0 24 24"><path d="M5 19V9m5 10V5m5 14v-7m4 7V8"/></svg>
+                    <span>请完成全部输入</span>
+                  </button>
+                </div>
+              </section>
+
+              <aside class="panel readiness-panel">
+                <div class="panel-header compact">
+                  <div><span class="step-number">02</span><div><h3>分析准备度</h3><p>运行分析前的必要条件</p></div></div>
+                </div>
+                <div class="readiness-score"><div class="score-ring" id="score-ring"><span><span id="score-value">25</span><small>%</small></span></div><div><b id="readiness-title">处理规则已就绪</b><p id="readiness-copy">请补充两份文件和报告周期</p></div></div>
+                <div class="requirements-mini">
+                  <div data-requirement="current"><i></i><span>本期Excel</span><em>待上传</em></div>
+                  <div data-requirement="previous"><i></i><span>上期Excel</span><em>待上传</em></div>
+                  <div data-requirement="period"><i></i><span>本期报告周期</span><em>待填写</em></div>
+                  <div class="done" data-requirement="rules"><i><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg></i><span>正式处理规则</span><em>已配置</em></div>
+                </div>
+                <button class="full-link-button" type="button" data-open-requirements>打开完整清单 <svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+              </aside>
+            </div>
+
+            <section class="panel results-panel">
+              <div class="panel-header results-heading">
+                <div><span class="step-number muted">03</span><div><h3>分析结果</h3><p id="result-description">运行分析后，这里将展示核心指标和本周Top20</p></div></div>
+              </div>
+              <div class="result-placeholder" id="result-placeholder">
+                <div class="ghost-dashboard" aria-hidden="true">
+                  <div class="ghost-stats"><span></span><span></span><span></span></div>
+                  <div class="ghost-chart"><i style="height:38%"></i><i style="height:65%"></i><i style="height:48%"></i><i style="height:82%"></i><i style="height:58%"></i><i style="height:72%"></i></div>
+                </div>
+                <div class="empty-message"><span><svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg></span><b id="empty-title">结果区等待数据</b><p id="empty-copy">上传两期Excel、填写报告周期并运行分析后，结果将在此呈现。</p></div>
+              </div>
+              <div class="analysis-results" id="analysis-results" role="region" aria-label="热门意图分析结果" aria-live="polite" hidden>
+                <div class="result-metrics">
+                  <article><span>清洗后总命中次数</span><strong id="metric-total">—</strong></article>
+                  <article><span>有效意图数</span><strong id="metric-count">—</strong></article>
+                  <article><span>Top1 意图及命中次数</span><strong id="metric-top-name">—</strong><small id="metric-top-hits"></small></article>
+                </div>
+
+                <section class="analysis-summary" aria-labelledby="analysis-summary-title">
+                  <div class="analysis-summary-header">
+                    <div class="summary-title"><span><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M8 8h8m-8 4h8m-8 4h5"/></svg></span><div><h4 id="analysis-summary-title">分析摘要</h4><p>依据本次统计结果自动整理，不包含AI推断</p></div></div>
+                    <em>基于已有数据</em>
+                  </div>
+                  <div class="summary-grid">
+                    <article class="summary-overview"><h5>基础概况</h5><p id="summary-overview"></p></article>
+                    <article class="summary-top-three"><h5>Top3意图</h5><ol id="summary-top-three"></ol></article>
+                    <article class="summary-movements" id="summary-movements"><h5>排名变化</h5><ul id="summary-movement-list"></ul></article>
+                  </div>
+                </section>
+
+                <div class="ranking-heading"><div><h4 id="ranking-title">本周热门意图 Top20</h4><p id="ranking-description">页面展示本周期排名前20的重点意图，支持下载Excel查看全部明细。</p></div><span id="result-period"></span></div>
+                <div class="result-table-wrap">
+                  <table class="result-table">
+                    <thead><tr><th>本周排名</th><th>意图名称</th><th>命中次数</th><th>占比</th><th>排名变化</th></tr></thead>
+                    <tbody id="result-table-body"></tbody>
+                  </table>
+                </div>
+                <div class="result-download-bar">
+                  <div><b>下载完整分析结果</b><p id="download-description">Excel包含本周期全部有效意图及排名变化。</p></div>
+                  <button class="export-button" type="button" id="download-button" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载 Excel</span></button>
+                </div>
+              </div>
+            </section>
+          </section>
+
+          <section class="view" id="view-unknown-question" aria-labelledby="unknown-question-title">
+            <div class="page-heading">
+              <div>
+                <span class="eyebrow">UNKNOWN ISSUE INSIGHT</span>
+                <h2 id="unknown-question-title">未知问题分析</h2>
+                <p>识别未覆盖问题，辅助知识库优化。</p>
+              </div>
+            </div>
+
+            <section class="unknown-process-card" aria-labelledby="unknown-process-title">
+              <div class="unknown-process-heading">
+                <b id="unknown-process-title">分析流程</b>
+                <small>知识库匹配已整合至未知问题分析流程</small>
+              </div>
+              <div class="unknown-process-flow" aria-label="上传未知问题Excel和AI知识库Excel，然后进行问题清洗、问题归并、标准问法生成、知识库匹配和新增FAQ候选筛选">
+                <span>上传未知问题Excel + AI知识库Excel</span><i aria-hidden="true">→</i>
+                <span>问题清洗</span><i aria-hidden="true">→</i>
+                <span>问题归并</span><i aria-hidden="true">→</i>
+                <span>标准问法生成</span><i aria-hidden="true">→</i>
+                <span>知识库匹配</span><i aria-hidden="true">→</i>
+                <span>新增FAQ候选筛选</span>
+              </div>
+            </section>
+
+            <div class="workspace-grid unknown-workspace-grid">
+              <section class="panel upload-panel">
+                <div class="panel-header">
+                  <div><span class="step-number">01</span><div><h3>上传分析文件</h3><p>选择未知问题与AI知识库 .xlsx 文件</p></div></div>
+                  <span class="privacy-note"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.3 7 10 4.1-1.7 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>本地处理</span>
+                </div>
+
+                <div class="upload-columns">
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot current"></span><div><b>未知问题Excel</b><small>患者自然语言未知问题记录</small></div><em>必需</em></div>
+                    <div class="unknown-dropzone" data-unknown-dropzone="unknown" tabindex="0" role="button" aria-label="选择未知问题 Excel">
+                      <input type="file" id="unknown-issue-file" accept=".xlsx" hidden />
+                      <div class="drop-empty">
+                        <span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span>
+                        <b>拖放文件到这里</b>
+                        <p>或 <u>点击浏览本地文件</u></p>
+                        <small>单个文件不超过 50 MB</small>
+                      </div>
+                      <div class="file-selected" hidden>
+                        <span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span>
+                        <div><b class="file-name"></b><small class="file-size"></small></div>
+                        <button class="remove-file" type="button" aria-label="移除未知问题文件"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot previous"></span><div><b>AI知识库Excel</b><small>用于判断现有FAQ覆盖情况</small></div><em>必需</em></div>
+                    <div class="unknown-dropzone" data-unknown-dropzone="knowledge" tabindex="0" role="button" aria-label="选择 AI 知识库 Excel">
+                      <input type="file" id="unknown-knowledge-file" accept=".xlsx" hidden />
+                      <div class="drop-empty">
+                        <span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span>
+                        <b>拖放文件到这里</b>
+                        <p>或 <u>点击浏览本地文件</u></p>
+                        <small>单个文件不超过 50 MB</small>
+                      </div>
+                      <div class="file-selected" hidden>
+                        <span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span>
+                        <div><b class="file-name"></b><small class="file-size"></small></div>
+                        <button class="remove-file" type="button" aria-label="移除AI知识库文件"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="rule-callout ready unknown-rule-callout">
+                  <div class="callout-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></div>
+                  <div><b>正式分析规则已配置</b><p>清洗归纳、知识库匹配和新增FAQ筛选均调用已验证的Python处理模块。</p></div>
+                </div>
+
+                <div class="analysis-error" id="unknown-analysis-error" role="alert" hidden></div>
+                <div class="panel-actions">
+                  <p id="unknown-file-readiness"><span>0 / 2</span> 项文件已选择</p>
+                  <button class="primary-button" type="button" id="unknown-analyze-button" disabled>
+                    <svg viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8m0-12.8-2.8 2.8m-7.2 7.2-2.8 2.8"/></svg>
+                    <span>请先选择两个文件</span>
+                  </button>
+                </div>
+              </section>
+
+              <aside class="panel readiness-panel">
+                <div class="panel-header compact">
+                  <div><span class="step-number">02</span><div><h3>分析准备度</h3><p>运行分析前的必要条件</p></div></div>
+                </div>
+                <div class="readiness-score"><div class="score-ring" id="unknown-score-ring"><span><span id="unknown-score-value">33</span><small>%</small></span></div><div><b id="unknown-readiness-title">分析规则已就绪</b><p id="unknown-readiness-copy">请补充两份分析文件</p></div></div>
+                <div class="requirements-mini">
+                  <div data-unknown-requirement="unknown"><i></i><span>未知问题文件</span><em>待选择</em></div>
+                  <div data-unknown-requirement="knowledge"><i></i><span>知识库文件</span><em>待选择</em></div>
+                  <div class="done" data-unknown-requirement="rules"><i><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg></i><span>分析规则</span><em>已配置</em></div>
+                </div>
+              </aside>
+            </div>
+
+            <section class="panel results-panel unknown-results-panel">
+              <div class="panel-header results-heading">
+                <div><span class="step-number muted">03</span><div><h3>分析结果</h3><p id="unknown-result-description">运行分析后，可按结果类型查看并下载完整Excel</p></div></div>
+                <button class="export-button" type="button" id="unknown-download-button" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载完整分析Excel</span></button>
+              </div>
+
+              <div class="unknown-result-placeholder" id="unknown-result-placeholder">
+                <span><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M8 8h8m-8 4h8m-8 4h5"/></svg></span>
+                <b id="unknown-empty-title">结果区等待数据</b>
+                <p id="unknown-empty-copy">上传两个Excel并开始分析后，结果将在三个分类中呈现。</p>
+              </div>
+
+              <div class="unknown-analysis-results" id="unknown-analysis-results" role="region" aria-label="未知问题分析结果" aria-live="polite" hidden>
+                <div class="unknown-result-metrics">
+                  <article><span>新增FAQ候选</span><strong id="unknown-new-count">0</strong></article>
+                  <article><span>已有FAQ覆盖</span><strong id="unknown-covered-count">0</strong></article>
+                  <article><span>部分匹配 / 人工确认</span><strong id="unknown-manual-count">0</strong></article>
+                </div>
+
+                <div class="result-tabs" role="tablist" aria-label="未知问题结果分类">
+                  <button class="result-tab active" type="button" role="tab" aria-selected="true" data-unknown-tab="new">新增FAQ候选 <span id="unknown-new-tab-count">0</span></button>
+                  <button class="result-tab" type="button" role="tab" aria-selected="false" data-unknown-tab="covered">已有FAQ覆盖 <span id="unknown-covered-tab-count">0</span></button>
+                  <button class="result-tab" type="button" role="tab" aria-selected="false" data-unknown-tab="manual">部分匹配/人工确认 <span id="unknown-manual-tab-count">0</span></button>
+                </div>
+
+                <section class="unknown-tab-panel active" data-unknown-panel="new">
+                  <div class="unknown-table-wrap"><table class="unknown-result-table"><thead><tr><th>标准问法</th><th>类别</th><th>原始问题</th><th>询问次数</th><th>推荐建议</th></tr></thead><tbody id="unknown-new-faq-body"></tbody></table></div>
+                </section>
+                <section class="unknown-tab-panel" data-unknown-panel="covered" hidden>
+                  <div class="unknown-table-wrap"><table class="unknown-result-table"><thead><tr><th>标准问法</th><th>匹配知识库问题</th><th>匹配率</th><th>判断理由</th></tr></thead><tbody id="unknown-covered-body"></tbody></table></div>
+                </section>
+                <section class="unknown-tab-panel" data-unknown-panel="manual" hidden>
+                  <div class="unknown-table-wrap"><table class="unknown-result-table"><thead><tr><th>原始问题</th><th>AI推断问法</th><th>不确定原因</th><th>建议确认点</th></tr></thead><tbody id="unknown-manual-body"></tbody></table></div>
+                </section>
+              </div>
+            </section>
+          </section>
+
+          <section class="view" id="view-weekly-report" aria-labelledby="weekly-report-title">
+            <div class="page-heading">
+              <div>
+                <span class="eyebrow">WEEKLY REPORT</span>
+                <h2 id="weekly-report-title">周报生成</h2>
+                <p>汇总通话、AI服务、热门意图和知识库数据，生成固定模板HTML周报。</p>
+              </div>
+            </div>
+
+            <section class="unknown-process-card" aria-labelledby="report-process-title">
+              <div class="unknown-process-heading">
+                <b id="report-process-title">生成流程</b>
+                <small>业务数据只来自上传Excel和本期新增问题</small>
+              </div>
+              <div class="unknown-process-flow" aria-label="上传三份Excel，解析并校验report-data，注入固定HTML模板，生成周报">
+                <span>上传三份Excel</span><i aria-hidden="true">→</i>
+                <span>解析并校验 report-data</span><i aria-hidden="true">→</i>
+                <span>注入固定HTML模板</span><i aria-hidden="true">→</i>
+                <span>打开或下载周报</span>
+              </div>
+            </section>
+
+            <div class="workspace-grid report-workspace-grid">
+              <section class="panel upload-panel">
+                <div class="panel-header">
+                  <div><span class="step-number">01</span><div><h3>上传周报数据</h3><p>选择三份已确认格式的 .xlsx 文件</p></div></div>
+                  <span class="privacy-note"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.3 7 10 4.1-1.7 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>本地处理</span>
+                </div>
+
+                <div class="report-upload-columns">
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot current"></span><div><b>AI读取数据表</b><small>通话、满意度及AI指标</small></div><em>必需</em></div>
+                    <div class="report-dropzone" data-report-dropzone="callAi" tabindex="0" role="button" aria-label="选择 AI读取数据表 Excel">
+                      <input type="file" id="report-call-ai-file" accept=".xlsx" hidden />
+                      <div class="drop-empty"><span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span><b>点击选择文件</b><p>AI读取数据表.xlsx</p><small>不超过 50 MB</small></div>
+                      <div class="file-selected" hidden><span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span><div><b class="file-name"></b><small class="file-size"></small></div><button class="remove-file" type="button" aria-label="移除AI读取数据表"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+                    </div>
+                  </div>
+
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot previous"></span><div><b>本期热门意图</b><small>完整意图排行结果</small></div><em>必需</em></div>
+                    <div class="report-dropzone" data-report-dropzone="hotIntent" tabindex="0" role="button" aria-label="选择本期热门意图 Excel">
+                      <input type="file" id="report-hot-intent-file" accept=".xlsx" hidden />
+                      <div class="drop-empty"><span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span><b>点击选择文件</b><p>本期热门意图.xlsx</p><small>不超过 50 MB</small></div>
+                      <div class="file-selected" hidden><span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span><div><b class="file-name"></b><small class="file-size"></small></div><button class="remove-file" type="button" aria-label="移除本期热门意图"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+                    </div>
+                  </div>
+
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot current"></span><div><b>AI知识库全集</b><small>知识库全量问题与答案</small></div><em>必需</em></div>
+                    <div class="report-dropzone" data-report-dropzone="knowledgeBase" tabindex="0" role="button" aria-label="选择 AI知识库全集 Excel">
+                      <input type="file" id="report-knowledge-base-file" accept=".xlsx" hidden />
+                      <div class="drop-empty"><span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span><b>点击选择文件</b><p>AI知识库全集.xlsx</p><small>不超过 50 MB</small></div>
+                      <div class="file-selected" hidden><span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span><div><b class="file-name"></b><small class="file-size"></small></div><button class="remove-file" type="button" aria-label="移除AI知识库全集"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+                    </div>
+                  </div>
+                </div>
+
+                <label class="report-new-questions" for="report-new-questions">
+                  <span><b>本期新增问题</b><em>可选</em></span>
+                  <textarea id="report-new-questions" rows="4" maxlength="50000" placeholder="每行填写一条；为空时周报显示“暂无新增问题”"></textarea>
+                  <small>仅使用这里填写的内容，不会从其他Excel或历史报告中推断。</small>
+                </label>
+
+                <div class="rule-callout ready unknown-rule-callout">
+                  <div class="callout-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></div>
+                  <div><b>数据规则与固定模板已就绪</b><p>网页直接调用现有report-data构建器和HTML生成器，不会重新实现计算规则。</p></div>
+                </div>
+
+                <div class="analysis-error" id="report-generation-error" role="alert" hidden></div>
+                <div class="panel-actions">
+                  <p id="report-file-readiness"><span>0 / 3</span> 项文件已选择</p>
+                  <button class="primary-button" type="button" id="report-generate-button" disabled>
+                    <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg>
+                    <span>请先选择三份文件</span>
+                  </button>
+                </div>
+              </section>
+
+              <aside class="panel readiness-panel">
+                <div class="panel-header compact"><div><span class="step-number">02</span><div><h3>生成准备度</h3><p>生成周报前的必要条件</p></div></div></div>
+                <div class="readiness-score"><div class="score-ring" id="report-score-ring"><span><span id="report-score-value">25</span><small>%</small></span></div><div><b id="report-readiness-title">规则与模板已就绪</b><p id="report-readiness-copy">请补充三份数据文件</p></div></div>
+                <div class="requirements-mini">
+                  <div data-report-requirement="callAi"><i></i><span>AI读取数据表</span><em>待选择</em></div>
+                  <div data-report-requirement="hotIntent"><i></i><span>本期热门意图</span><em>待选择</em></div>
+                  <div data-report-requirement="knowledgeBase"><i></i><span>AI知识库全集</span><em>待选择</em></div>
+                  <div class="done" data-report-requirement="rules"><i><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg></i><span>规则与固定模板</span><em>已配置</em></div>
+                </div>
+              </aside>
+            </div>
+
+            <section class="panel results-panel report-results-panel">
+              <div class="panel-header results-heading"><div><span class="step-number muted">03</span><div><h3>周报结果</h3><p id="report-result-description">生成完成后可直接打开或下载HTML周报</p></div></div></div>
+              <div class="unknown-result-placeholder" id="report-result-placeholder">
+                <span><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg></span>
+                <b id="report-empty-title">等待生成周报</b>
+                <p id="report-empty-copy">上传三份Excel后点击“生成周报”，结果将在此处提供。</p>
+              </div>
+              <div class="report-generation-results" id="report-generation-results" aria-live="polite" hidden>
+                <div class="report-result-card">
+                  <span class="report-success-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></span>
+                  <div class="report-result-copy"><span>生成状态</span><strong id="report-status">生成完成</strong><p>HTML已按固定模板生成，可直接在浏览器中打开。</p></div>
+                  <div class="report-period-card"><span>报告周期</span><strong id="report-period">—</strong></div>
+                </div>
+                <div class="report-result-actions">
+                  <button class="export-button report-open-button" type="button" id="report-open-button" disabled><svg viewBox="0 0 24 24"><path d="M4 12s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6Z"/><circle cx="12" cy="12" r="2.5"/></svg><span>打开HTML</span></button>
+                  <button class="primary-button" type="button" id="report-download-button" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载HTML</span></button>
+                </div>
+              </div>
+            </section>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="requirements-modal" hidden>
+      <section class="requirements-modal" role="dialog" aria-modal="true" aria-labelledby="requirements-title">
+        <div class="modal-header">
+          <div><span class="eyebrow">DATA REQUIREMENTS</span><h2 id="requirements-title">热门意图分析数据要求</h2><p>处理规则已经确认，上传文件满足以下要求即可开始分析。</p></div>
+          <button class="modal-close" type="button" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        </div>
+        <div class="modal-body">
+          <article><span>01</span><div><h3>上传两份 .xlsx 文件</h3><p>本期和上期各一份；当前版本不支持旧版 .xls 格式。</p></div></article>
+          <article><span>02</span><div><h3>使用“问题”工作表</h3><p>程序只读取名为“问题”的工作表，其他工作表不会参与处理。</p></div></article>
+          <article><span>03</span><div><h3>包含三个必要字段</h3><p>“问题”工作表必须包含场景名称、意图名称和命中次数。</p></div></article>
+          <article><span>04</span><div><h3>填写本期报告周期</h3><p>开始和结束日期只用于最终Excel标题，不会改变统计结果。</p></div></article>
+          <article><span>05</span><div><h3>结果与下载</h3><p>页面展示本周Top20，下载文件包含本周全部有效意图。</p></div></article>
+        </div>
+        <div class="modal-footer"><p><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.3 7 10 4.1-1.7 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>建议先对样例文件脱敏</p><button class="primary-button modal-confirm" type="button">我知道了</button></div>
+      </section>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="/assets/app.js?v=0.1.6" type="module"></script>
+  </body>
+</html>

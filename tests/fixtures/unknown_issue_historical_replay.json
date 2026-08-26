@@ -1,0 +1,307 @@
+{
+  "groups": [
+    {
+      "question_contains_any": ["爽约"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "线上预约挂号失败怎么办？",
+      "category": "其他便民服务／线上挂号",
+      "reason": "线上预约失败且涉及爽约限制，具有稳定流程咨询价值。"
+    },
+    {
+      "question_contains_any": ["片子"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "核磁共振等影像检查的片子如何打印或领取？能否跨院区领取？",
+      "category": "检查与检验项目",
+      "reason": "多条问题共同询问影像片领取与打印流程。"
+    },
+    {
+      "question_contains_any": ["头孢", "挂盐水", "吊瓶"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "医院门诊是否可以输液或打针？如何办理？",
+      "category": "药品相关／治疗服务",
+      "reason": "多种自然表达指向门诊输液或注射服务。"
+    },
+    {
+      "question_contains_any": ["线上会诊", "互联网门诊", "线上问诊"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "医院是否支持互联网医院线上问诊或复诊？如何进入？",
+      "category": "其他便民服务／互联网医院",
+      "reason": "问题共同询问线上问诊入口和服务方式。"
+    },
+    {
+      "question_contains_any": ["预留手机号"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "如何修改医院预留手机号？",
+      "category": "其他便民服务／账号管理",
+      "reason": "问题具有明确、稳定的账号信息修改流程。"
+    },
+    {
+      "question_contains_any": ["缝合", "手割"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "医院是否可以处理外伤伤口缝合？",
+      "category": "住院、手术与入院",
+      "reason": "两条表达共同询问外伤伤口缝合服务。"
+    },
+    {
+      "question_contains_any": ["肺部肿瘤"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "肺部肿瘤或疑似肺部肿瘤应该挂什么科？",
+      "category": "科室与疾病就诊咨询",
+      "reason": "用户需要稳定的初诊科室指引。"
+    },
+    {
+      "question_contains_any": ["住院部"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "办理住院登记的时间是什么时候？",
+      "category": "住院、手术与入院",
+      "reason": "问题询问固定住院登记时间。"
+    },
+    {
+      "question_contains_any": ["电话挂号"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "医院是否支持电话预约挂号？",
+      "category": "其他便民服务／挂号",
+      "reason": "问题询问电话预约挂号渠道。"
+    },
+    {
+      "question_contains_any": ["基因"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "同仁医院可以做基因检测吗？",
+      "category": "检查与检验项目",
+      "reason": "问题询问医院是否开展基因检测服务。"
+    },
+    {
+      "question_contains_any": ["小排畸"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "医院可以做孕期小排畸检查吗？",
+      "category": "检查与检验项目／产科",
+      "reason": "问题询问明确的孕期检查项目。"
+    },
+    {
+      "question_contains_any": ["新生儿挂号"],
+      "disposition": "高频疑似新增问题",
+      "standard_question": "新生儿没有身份证时如何挂号就诊？",
+      "category": "其他便民服务／新生儿",
+      "reason": "问题适合沉淀为稳定的新生儿挂号流程。"
+    },
+    {
+      "question_contains_any": ["饼干"],
+      "disposition": "需人工确认",
+      "standard_question": "病理检查结果最快多久可以出来？（推断）",
+      "category": "检查与检验项目",
+      "reason": "疑似病检或病理的语音识别错误。",
+      "manual_confirmation_point": "确认真实检查项目及报告时效。"
+    },
+    {
+      "question_contains_any": ["MBT"],
+      "disposition": "需人工确认",
+      "standard_question": "医院是否提供MDT多学科会诊？（推断）",
+      "category": "多学科诊疗",
+      "reason": "术语可能识别错误。",
+      "manual_confirmation_point": "确认是否为MDT及医院是否提供相应服务。"
+    },
+    {
+      "question_contains_any": ["生育课"],
+      "disposition": "需人工确认",
+      "standard_question": "医院是否有孕妇学校或产前课程？（推断）",
+      "category": "妇产科服务",
+      "reason": "具体服务名称不明确。",
+      "manual_confirmation_point": "确认正式服务名称。"
+    },
+    {
+      "question_contains_any": ["absb"],
+      "disposition": "需人工确认",
+      "standard_question": "医院是否开展ABUS乳腺超声检查？（推断）",
+      "category": "检查与检验项目",
+      "reason": "检查名称可能存在ASR错误。",
+      "manual_confirmation_point": "回听录音确认检查名称。"
+    },
+    {
+      "question_contains_any": ["疫苗"],
+      "disposition": "需人工确认",
+      "standard_question": "疫苗如何预约，是否可以跨区接种？（推断）",
+      "category": "疫苗接种",
+      "reason": "缺少具体疫苗类型。",
+      "manual_confirmation_point": "确认具体疫苗及接种场景。"
+    },
+    {
+      "remaining": true,
+      "disposition": "直接删除",
+      "reason": "历史AI结果未列入高频、人工确认或低价值清单的其余记录。"
+    }
+  ],
+  "matches": {
+    "线上预约挂号失败怎么办？": [
+      {
+        "knowledge_contains": "预约挂号",
+        "intent_score": 20,
+        "answer_score": 20,
+        "condition_score": 10,
+        "category_score": 10,
+        "answer_summary": "现有FAQ提供预约挂号信息，但未覆盖爽约限制和异常解除方式。",
+        "reason": "核心场景相关，但缺少预约失败的具体处理规则。",
+        "confirmation_point": "确认爽约规则及解除方式。"
+      }
+    ],
+    "核磁共振等影像检查的片子如何打印或领取？能否跨院区领取？": [
+      {
+        "knowledge_contains": "核磁共振",
+        "intent_score": 30,
+        "answer_score": 30,
+        "condition_score": 10,
+        "category_score": 10,
+        "answer_summary": "已说明影像片打印或领取方式，但跨院区领取条件不完整。",
+        "reason": "主要办理流程已覆盖，仍缺少跨院区条件。",
+        "suggested_action": "建议优化已有FAQ"
+      }
+    ],
+    "医院门诊是否可以输液或打针？如何办理？": [
+      {
+        "knowledge_contains": "输液",
+        "intent_score": 30,
+        "answer_score": 40,
+        "condition_score": 20,
+        "category_score": 10,
+        "answer_summary": "现有答案可直接说明门诊和急诊输液、注射服务规则。",
+        "reason": "核心意图、答案和办理场景均已覆盖。"
+      }
+    ],
+    "医院是否支持互联网医院线上问诊或复诊？如何进入？": [
+      {
+        "knowledge_contains": "线上配药",
+        "intent_score": 30,
+        "answer_score": 40,
+        "condition_score": 20,
+        "category_score": 10,
+        "answer_summary": "现有答案说明公众号入口、线上问诊及在线复诊。",
+        "reason": "现有知识库可直接回答线上问诊入口和方式。"
+      }
+    ],
+    "如何修改医院预留手机号？": [
+      {
+        "knowledge_contains": "预留手机号",
+        "intent_score": 30,
+        "answer_score": 40,
+        "condition_score": 20,
+        "category_score": 10,
+        "answer_summary": "现有答案已说明微信手机号和院内预留手机号修改方式。",
+        "reason": "问题和答案完全覆盖。"
+      }
+    ],
+    "医院是否可以处理外伤伤口缝合？": [
+      {
+        "knowledge_contains": "换药",
+        "intent_score": 10,
+        "answer_score": 20,
+        "condition_score": 10,
+        "category_score": 0,
+        "answer_summary": "现有知识仅涉及换药或拆线，未明确伤口缝合服务。",
+        "reason": "现有答案不能回答医院是否提供伤口缝合。"
+      }
+    ],
+    "肺部肿瘤或疑似肺部肿瘤应该挂什么科？": [
+      {
+        "knowledge_contains": "肺结节",
+        "intent_score": 20,
+        "answer_score": 20,
+        "condition_score": 10,
+        "category_score": 10,
+        "answer_summary": "知识库提供肺结节就诊方向，但不能完整替代肺部肿瘤初诊指引。",
+        "reason": "属于相关场景，疾病范围存在差异。",
+        "confirmation_point": "确认肺部肿瘤初诊科室。"
+      }
+    ],
+    "办理住院登记的时间是什么时候？": [
+      {
+        "knowledge_contains": "住院流程",
+        "intent_score": 30,
+        "answer_score": 40,
+        "condition_score": 20,
+        "category_score": 10,
+        "answer_summary": "现有住院流程已说明办理时间和流程。",
+        "reason": "问题与现有答案完全覆盖。"
+      }
+    ],
+    "医院是否支持电话预约挂号？": [
+      {
+        "knowledge_source_order": null,
+        "intent_score": 10,
+        "answer_score": 20,
+        "condition_score": 10,
+        "category_score": 0,
+        "answer_summary": "现有知识存在特定场景电话预约信息，但普通门诊规则不明确。",
+        "reason": "无法确认普通门诊是否支持电话预约挂号。"
+      }
+    ],
+    "同仁医院可以做基因检测吗？": [
+      {
+        "knowledge_contains": "染色体",
+        "intent_score": 10,
+        "answer_score": 20,
+        "condition_score": 10,
+        "category_score": 0,
+        "answer_summary": "染色体检查不能覆盖全部基因检测项目。",
+        "reason": "现有答案无法回答医院是否开展用户所指的基因检测。"
+      }
+    ],
+    "医院可以做孕期小排畸检查吗？": [
+      {
+        "knowledge_contains": "大排畸",
+        "intent_score": 10,
+        "answer_score": 20,
+        "condition_score": 10,
+        "category_score": 0,
+        "answer_summary": "现有知识涉及大排畸或四维检查，没有小排畸说明。",
+        "reason": "检查类型不同，现有答案不能直接回答。"
+      }
+    ],
+    "新生儿没有身份证时如何挂号就诊？": [
+      {
+        "knowledge_contains": "新生儿",
+        "intent_score": 10,
+        "answer_score": 20,
+        "condition_score": 10,
+        "category_score": 0,
+        "answer_summary": "现有新生儿相关知识未说明无身份证挂号流程。",
+        "reason": "关键办理条件未覆盖。"
+      }
+    ]
+  },
+  "new_faq_reviews": {
+    "医院是否可以处理外伤伤口缝合？": {
+      "is_universal": true,
+      "is_repeatable": true,
+      "has_stable_answer": true,
+      "is_suitable_for_faq": true,
+      "reason": "服务能力问题具有普适性，可由医院提供稳定答案。"
+    },
+    "医院是否支持电话预约挂号？": {
+      "is_universal": true,
+      "is_repeatable": true,
+      "has_stable_answer": false,
+      "is_suitable_for_faq": true,
+      "reason": "历史人工筛选未将其列入本周期最终新增FAQ，需先确认统一服务口径。"
+    },
+    "同仁医院可以做基因检测吗？": {
+      "is_universal": true,
+      "is_repeatable": true,
+      "has_stable_answer": true,
+      "is_suitable_for_faq": true,
+      "reason": "检查项目咨询具有复用价值，人工已确认列入新增候选。"
+    },
+    "医院可以做孕期小排畸检查吗？": {
+      "is_universal": true,
+      "is_repeatable": true,
+      "has_stable_answer": true,
+      "is_suitable_for_faq": true,
+      "reason": "检查项目明确，适合形成稳定FAQ。"
+    },
+    "新生儿没有身份证时如何挂号就诊？": {
+      "is_universal": true,
+      "is_repeatable": true,
+      "has_stable_answer": true,
+      "is_suitable_for_faq": true,
+      "reason": "新生儿挂号流程具有普适性和复用价值。"
+    }
+  }
+}

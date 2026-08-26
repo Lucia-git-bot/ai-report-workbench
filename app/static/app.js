@@ -1,0 +1,1114 @@
+const viewMeta = {
+  "hot-intent": {
+    title: "热门意图分析",
+  },
+  "unknown-question": {
+    title: "未知问题分析",
+    description: "聚合无法回答或未被识别的问题，帮助发现知识盲区。",
+    icon: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.8 9a2.4 2.4 0 0 1 4.65.82c0 1.64-2.45 1.94-2.45 3.68M12 17h.01"/></svg>',
+  },
+  "weekly-report": {
+    title: "周报生成",
+    description: "汇总周期内的核心指标与变化，形成标准化分析周报。",
+    icon: '<svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg>',
+  },
+};
+
+const CHECK_ICON = '<svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg>';
+const state = {
+  current: null,
+  previous: null,
+  analysisId: null,
+  downloadUrl: null,
+  downloadName: null,
+  isAnalyzing: false,
+};
+
+const unknownState = {
+  unknown: null,
+  knowledge: null,
+  analysisId: null,
+  downloadUrl: null,
+  downloadName: null,
+  isAnalyzing: false,
+};
+
+const reportState = {
+  callAi: null,
+  hotIntent: null,
+  knowledgeBase: null,
+  reportId: null,
+  openUrl: null,
+  downloadUrl: null,
+  downloadName: null,
+  isGenerating: false,
+};
+
+const modal = document.querySelector("#requirements-modal");
+const toast = document.querySelector("#toast");
+const sidebar = document.querySelector("#sidebar");
+const startDate = document.querySelector("#start-date");
+const endDate = document.querySelector("#end-date");
+const analyzeButton = document.querySelector("#analyze-button");
+const downloadButton = document.querySelector("#download-button");
+const analysisError = document.querySelector("#analysis-error");
+const resultPlaceholder = document.querySelector("#result-placeholder");
+const analysisResults = document.querySelector("#analysis-results");
+const unknownAnalyzeButton = document.querySelector("#unknown-analyze-button");
+const unknownDownloadButton = document.querySelector("#unknown-download-button");
+const unknownAnalysisError = document.querySelector("#unknown-analysis-error");
+const unknownResultPlaceholder = document.querySelector("#unknown-result-placeholder");
+const unknownAnalysisResults = document.querySelector("#unknown-analysis-results");
+const reportGenerateButton = document.querySelector("#report-generate-button");
+const reportOpenButton = document.querySelector("#report-open-button");
+const reportDownloadButton = document.querySelector("#report-download-button");
+const reportGenerationError = document.querySelector("#report-generation-error");
+const reportResultPlaceholder = document.querySelector("#report-result-placeholder");
+const reportGenerationResults = document.querySelector("#report-generation-results");
+const reportNewQuestions = document.querySelector("#report-new-questions");
+let toastTimer;
+let modalOpener = null;
+
+function navigate(viewName) {
+  const safeView = viewMeta[viewName] ? viewName : "hot-intent";
+  const meta = viewMeta[safeView];
+  const isHotIntent = safeView === "hot-intent";
+  const isUnknownQuestion = safeView === "unknown-question";
+  const isWeeklyReport = safeView === "weekly-report";
+
+  document.querySelectorAll(".nav-item").forEach((item) => {
+    item.classList.toggle("active", item.dataset.view === safeView);
+  });
+  document.querySelector("#view-hot-intent").classList.toggle("active", isHotIntent);
+  document.querySelector("#view-unknown-question").classList.toggle("active", isUnknownQuestion);
+  document.querySelector("#view-weekly-report").classList.toggle("active", isWeeklyReport);
+  document.querySelector("#breadcrumb-current").textContent = meta.title;
+  document.querySelector("#help-button").hidden = !isHotIntent;
+
+  if (window.location.hash !== `#${safeView}`) {
+    history.replaceState(null, "", `#${safeView}`);
+  }
+  sidebar.classList.remove("open");
+  document.querySelector("#mobile-menu").setAttribute("aria-expanded", "false");
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatNumber(value) {
+  return Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+}
+
+function showToast(message) {
+  window.clearTimeout(toastTimer);
+  toast.textContent = message;
+  toast.classList.add("show");
+  toastTimer = window.setTimeout(() => toast.classList.remove("show"), 3200);
+}
+
+function showError(message) {
+  analysisError.textContent = message;
+  analysisError.hidden = false;
+  showToast(message);
+}
+
+function hideError() {
+  analysisError.hidden = true;
+  analysisError.textContent = "";
+}
+
+function isValidExcel(file) {
+  return /\.xlsx$/i.test(file.name);
+}
+
+function setWorkflow(stage) {
+  document.querySelectorAll(".workflow-step").forEach((step, index) => {
+    const stepNumber = index + 1;
+    step.classList.toggle("done", stepNumber < stage);
+    step.classList.toggle("current", stepNumber === stage);
+  });
+}
+
+function resetResults() {
+  state.analysisId = null;
+  state.downloadUrl = null;
+  state.downloadName = null;
+  downloadButton.disabled = true;
+  analysisResults.hidden = true;
+  resultPlaceholder.hidden = false;
+  resultPlaceholder.classList.remove("analyzing");
+  document.querySelector("#empty-title").textContent = "结果区等待数据";
+  document.querySelector("#empty-copy").textContent = "上传两期Excel、填写报告周期并运行分析后，结果将在此呈现。";
+  document.querySelector("#result-description").textContent = "运行分析后，这里将展示核心指标和本周Top20";
+  setWorkflow(1);
+}
+
+function setFile(kind, file) {
+  if (!file || state.isAnalyzing) return;
+  if (!isValidExcel(file)) {
+    showError("文件格式不正确，当前仅支持 .xlsx 文件。");
+    return;
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    showError("单个Excel文件不能超过50 MB。");
+    return;
+  }
+
+  resetResults();
+  state[kind] = file;
+  const zone = document.querySelector(`[data-dropzone="${kind}"]`);
+  zone.classList.add("has-file");
+  zone.querySelector(".drop-empty").hidden = true;
+  zone.querySelector(".file-selected").hidden = false;
+  zone.querySelector(".file-name").textContent = file.name;
+  zone.querySelector(".file-size").textContent = `${formatSize(file.size)} · 已选择，待分析`;
+  syncDateError();
+  updateReadiness();
+}
+
+function clearFile(kind) {
+  if (state.isAnalyzing) return;
+  resetResults();
+  state[kind] = null;
+  const zone = document.querySelector(`[data-dropzone="${kind}"]`);
+  zone.classList.remove("has-file");
+  zone.querySelector("input").value = "";
+  zone.querySelector(".drop-empty").hidden = false;
+  zone.querySelector(".file-selected").hidden = true;
+  syncDateError();
+  updateReadiness();
+}
+
+function setRequirement(name, complete, pendingText, completeText) {
+  const item = document.querySelector(`[data-requirement="${name}"]`);
+  item.classList.toggle("done", complete);
+  item.querySelector("i").innerHTML = complete ? CHECK_ICON : "";
+  item.querySelector("em").textContent = complete ? completeText : pendingText;
+}
+
+function getReadiness() {
+  const hasStart = Boolean(startDate.value);
+  const hasEnd = Boolean(endDate.value);
+  const dateOrderValid = !hasStart || !hasEnd || startDate.value <= endDate.value;
+  return {
+    hasStart,
+    hasEnd,
+    periodReady: hasStart && hasEnd && dateOrderValid,
+    dateOrderValid,
+    allReady: Boolean(state.current && state.previous && hasStart && hasEnd && dateOrderValid),
+  };
+}
+
+function syncDateError() {
+  if (!getReadiness().dateOrderValid) showError("开始日期不能晚于结束日期。");
+  else hideError();
+}
+
+function updateReadiness() {
+  const readiness = getReadiness();
+  const inputCount = Number(Boolean(state.current)) + Number(Boolean(state.previous)) + Number(readiness.hasStart) + Number(readiness.hasEnd);
+  const readinessCount = 1 + Number(Boolean(state.current)) + Number(Boolean(state.previous)) + Number(readiness.periodReady);
+  const percent = readinessCount * 25;
+
+  document.querySelector("#file-readiness").innerHTML = `<span>${inputCount} / 4</span> 项输入已完成`;
+  document.querySelector("#score-value").textContent = String(percent);
+  document.querySelector("#score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
+  document.querySelector("#readiness-title").textContent = readiness.allReady ? "可以开始分析" : "处理规则已就绪";
+  document.querySelector("#readiness-copy").textContent = readiness.allReady ? "所有必要输入均已完成" : "请补充两份文件和报告周期";
+  setRequirement("current", Boolean(state.current), "待上传", "已选择");
+  setRequirement("previous", Boolean(state.previous), "待上传", "已选择");
+  setRequirement("period", readiness.periodReady, readiness.dateOrderValid ? "待填写" : "日期有误", "已填写");
+  setRequirement("rules", true, "待配置", "已配置");
+
+  analyzeButton.disabled = !readiness.allReady || state.isAnalyzing;
+  const label = analyzeButton.querySelector("span");
+  if (state.isAnalyzing) label.textContent = "正在分析…";
+  else if (state.analysisId) label.textContent = "重新分析";
+  else if (readiness.allReady) label.textContent = "开始分析";
+  else label.textContent = "请完成全部输入";
+}
+
+function setAnalyzing(isAnalyzing) {
+  state.isAnalyzing = isAnalyzing;
+  analyzeButton.setAttribute("aria-busy", String(isAnalyzing));
+  analyzeButton.classList.toggle("loading", isAnalyzing);
+  document.querySelectorAll("#view-hot-intent .dropzone input, #view-hot-intent .remove-file, #view-hot-intent .period-fields input").forEach((element) => {
+    element.disabled = isAnalyzing;
+  });
+  updateReadiness();
+}
+
+function showAnalyzingState() {
+  analysisResults.hidden = true;
+  resultPlaceholder.hidden = false;
+  resultPlaceholder.classList.add("analyzing");
+  document.querySelector("#empty-title").textContent = "正在分析";
+  document.querySelector("#empty-copy").textContent = "正在清洗、汇总并生成Excel，请稍候…";
+  document.querySelector("#result-description").textContent = "正在调用已验证的数据处理模块";
+}
+
+function rankChangeClass(value) {
+  if (value?.startsWith("↑")) return "rank-up";
+  if (value?.startsWith("↓")) return "rank-down";
+  if (value === "新上榜") return "rank-new";
+  return "rank-same";
+}
+
+function rankChangeMagnitude(value) {
+  const match = String(value || "").match(/^[↑↓](\d+)$/);
+  return match ? Number(match[1]) : 0;
+}
+
+function createSummaryListItem(text, className = "") {
+  const item = document.createElement("li");
+  item.textContent = text;
+  if (className) item.classList.add(className);
+  return item;
+}
+
+function renderSummary(payload) {
+  const rows = payload.top_twenty;
+  const { total_hit_count: totalHitCount, intent_count: intentCount } = payload.summary;
+  document.querySelector("#summary-overview").textContent = `本周期共识别${formatNumber(intentCount)}个有效意图，总命中次数${formatNumber(totalHitCount)}次。`;
+
+  const topThreeList = document.querySelector("#summary-top-three");
+  topThreeList.replaceChildren();
+  rows.slice(0, 3).forEach((item) => {
+    topThreeList.appendChild(createSummaryListItem(`${item.intent_name}（${formatNumber(item.hit_count)}次，占比${item.share_display}）`));
+  });
+  if (!topThreeList.children.length) {
+    topThreeList.appendChild(createSummaryListItem("本周期暂无有效意图。", "summary-empty"));
+  }
+
+  const movements = [];
+  const rising = rows.filter((item) => item.rank_change?.startsWith("↑"));
+  const falling = rows.filter((item) => item.rank_change?.startsWith("↓"));
+  const newcomers = rows.filter((item) => item.rank_change === "新上榜");
+
+  if (rising.length) {
+    const largestRise = Math.max(...rising.map((item) => rankChangeMagnitude(item.rank_change)));
+    const leaders = rising.filter((item) => rankChangeMagnitude(item.rank_change) === largestRise);
+    movements.push({ text: `上升最多：${leaders.map((item) => `${item.intent_name}（${item.rank_change}）`).join("、")}`, className: "movement-up" });
+  }
+  if (falling.length) {
+    const largestFall = Math.max(...falling.map((item) => rankChangeMagnitude(item.rank_change)));
+    const leaders = falling.filter((item) => rankChangeMagnitude(item.rank_change) === largestFall);
+    movements.push({ text: `下降幅度最大：${leaders.map((item) => `${item.intent_name}（${item.rank_change}）`).join("、")}`, className: "movement-down" });
+  }
+  if (newcomers.length) {
+    movements.push({ text: `新上榜：${newcomers.map((item) => item.intent_name).join("、")}`, className: "movement-new" });
+  }
+
+  const movementSection = document.querySelector("#summary-movements");
+  const movementList = document.querySelector("#summary-movement-list");
+  movementList.replaceChildren(...movements.map((item) => createSummaryListItem(item.text, item.className)));
+  movementSection.hidden = movements.length === 0;
+  movementSection.parentElement.classList.toggle("without-movements", movements.length === 0);
+}
+
+function renderResults(payload) {
+  const topIntent = payload.summary.top_intent;
+  const displayedCount = payload.top_twenty.length;
+  const totalCount = payload.summary.intent_count;
+  document.querySelector("#metric-total").textContent = formatNumber(payload.summary.total_hit_count);
+  document.querySelector("#metric-count").textContent = formatNumber(payload.summary.intent_count);
+  document.querySelector("#metric-top-name").textContent = topIntent?.intent_name || "暂无有效意图";
+  document.querySelector("#metric-top-hits").textContent = topIntent ? `${formatNumber(topIntent.hit_count)} 次命中` : "";
+  document.querySelector("#result-period").textContent = payload.report_period;
+  document.querySelector("#ranking-title").textContent = `本周热门意图 Top${displayedCount}`;
+  document.querySelector("#ranking-description").textContent = displayedCount
+    ? `页面展示本周期排名前${displayedCount}的重点意图，完整结果共${formatNumber(totalCount)}条，支持下载Excel查看全部明细。`
+    : "本周期暂无有效意图，支持下载Excel查看完整结果。";
+  document.querySelector("#download-description").textContent = `Excel包含本周期全部${formatNumber(totalCount)}条有效意图及排名变化。`;
+  renderSummary(payload);
+
+  const tableBody = document.querySelector("#result-table-body");
+  tableBody.replaceChildren();
+  payload.top_twenty.forEach((item) => {
+    const row = document.createElement("tr");
+    row.classList.toggle("top-ranked", Number(item.rank) === 1);
+    const values = [item.rank, item.intent_name, formatNumber(item.hit_count), item.share_display, item.rank_change || ""];
+    values.forEach((value, index) => {
+      const cell = document.createElement("td");
+      if (index === 0) {
+        const rankBadge = document.createElement("span");
+        rankBadge.className = "rank-badge";
+        rankBadge.textContent = value;
+        cell.appendChild(rankBadge);
+      } else {
+        cell.textContent = value;
+      }
+      if (index === 1) cell.classList.add("intent-name");
+      if (index === 4) cell.classList.add(rankChangeClass(item.rank_change));
+      row.appendChild(cell);
+    });
+    tableBody.appendChild(row);
+  });
+
+  resultPlaceholder.hidden = true;
+  resultPlaceholder.classList.remove("analyzing");
+  analysisResults.hidden = false;
+  document.querySelector("#result-description").textContent = `分析完成 · 已展示本周前${displayedCount}名`;
+  downloadButton.disabled = false;
+}
+
+async function responseMessage(response) {
+  try {
+    const payload = await response.json();
+    if (typeof payload.detail === "string") return payload.detail;
+    if (payload.detail?.message) return payload.detail.message;
+    if (payload.message) return payload.message;
+  } catch (_) {
+    // Non-JSON server responses are converted to a stable business message below.
+  }
+  return "分析未完成，请检查文件和日期后重试。";
+}
+
+async function unknownResponseMessage(response) {
+  try {
+    const payload = await response.json();
+    if (payload.detail?.code === "AI_PROVIDER_NOT_CONFIGURED") {
+      return "AI分析服务未配置，请完成配置后运行。";
+    }
+    if (typeof payload.detail === "string") return payload.detail;
+    if (payload.detail?.message) return payload.detail.message;
+    if (payload.message) return payload.message;
+  } catch (_) {
+    // Non-JSON server responses are converted to a stable business message below.
+  }
+  return "分析未完成，请检查文件和AI配置后重试。";
+}
+
+async function runAnalysis() {
+  const readiness = getReadiness();
+  if (!readiness.allReady || state.isAnalyzing) {
+    showError(readiness.dateOrderValid ? "请先上传两份Excel并填写完整报告周期。" : "开始日期不能晚于结束日期。");
+    return;
+  }
+
+  hideError();
+  downloadButton.disabled = true;
+  setAnalyzing(true);
+  setWorkflow(2);
+  showAnalyzingState();
+
+  const formData = new FormData();
+  formData.append("current_file", state.current);
+  formData.append("previous_file", state.previous);
+  formData.append("start_date", startDate.value);
+  formData.append("end_date", endDate.value);
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 120000);
+  try {
+    const response = await fetch("/api/v1/hot-intent/analyze", {
+      method: "POST",
+      body: formData,
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+
+    const payload = await response.json();
+    state.analysisId = payload.analysis_id;
+    state.downloadUrl = payload.download_url;
+    state.downloadName = payload.file_name;
+    renderResults(payload);
+    setWorkflow(3);
+    showToast("分析完成，Excel已生成。可在结果区下载。");
+  } catch (error) {
+    const message = error.name === "AbortError"
+      ? "分析等待时间过长，请检查文件大小后重试。"
+      : (/fetch/i.test(error.message) ? "无法连接本地分析服务，请确认服务正在运行。" : error.message);
+    state.analysisId = null;
+    state.downloadUrl = null;
+    state.downloadName = null;
+    resultPlaceholder.classList.remove("analyzing");
+    document.querySelector("#empty-title").textContent = "分析未完成";
+    document.querySelector("#empty-copy").textContent = message;
+    document.querySelector("#result-description").textContent = "请根据提示检查输入后重试";
+    setWorkflow(1);
+    showError(message);
+  } finally {
+    window.clearTimeout(timeoutId);
+    setAnalyzing(false);
+  }
+}
+
+function openRequirements(opener) {
+  modalOpener = opener || document.activeElement;
+  modal.hidden = false;
+  document.body.style.overflow = "hidden";
+  modal.querySelector(".modal-close").focus();
+}
+
+function closeRequirements() {
+  modal.hidden = true;
+  document.body.style.overflow = "";
+  if (modalOpener instanceof HTMLElement) modalOpener.focus();
+  modalOpener = null;
+}
+
+async function downloadResult() {
+  if (!state.downloadUrl || downloadButton.disabled) return;
+  const label = downloadButton.querySelector("span");
+  downloadButton.disabled = true;
+  label.textContent = "正在下载…";
+  try {
+    const response = await fetch(state.downloadUrl);
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = state.downloadName || "同仁医院本期热门意图--新.xlsx";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+    setWorkflow(4);
+    showToast("Excel下载已开始。");
+  } catch (error) {
+    const message = /fetch/i.test(error.message) ? "无法连接本地下载服务，请确认服务正在运行。" : error.message;
+    showError(message);
+  } finally {
+    downloadButton.disabled = !state.downloadUrl;
+    label.textContent = "下载 Excel";
+  }
+}
+
+function showUnknownError(message) {
+  unknownAnalysisError.textContent = message;
+  unknownAnalysisError.hidden = false;
+  showToast(message);
+}
+
+function hideUnknownError() {
+  unknownAnalysisError.hidden = true;
+  unknownAnalysisError.textContent = "";
+}
+
+function resetUnknownResults() {
+  unknownState.analysisId = null;
+  unknownState.downloadUrl = null;
+  unknownState.downloadName = null;
+  unknownDownloadButton.disabled = true;
+  unknownAnalysisResults.hidden = true;
+  unknownResultPlaceholder.hidden = false;
+  unknownResultPlaceholder.classList.remove("analyzing");
+  document.querySelector("#unknown-empty-title").textContent = "结果区等待数据";
+  document.querySelector("#unknown-empty-copy").textContent = "上传两个Excel并开始分析后，结果将在三个分类中呈现。";
+  document.querySelector("#unknown-result-description").textContent = "运行分析后，可按结果类型查看并下载完整Excel";
+}
+
+function setUnknownFile(kind, file) {
+  if (!file || unknownState.isAnalyzing) return;
+  if (!isValidExcel(file)) {
+    showUnknownError("文件格式不正确，当前仅支持 .xlsx 文件。");
+    return;
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    showUnknownError("单个Excel文件不能超过50 MB。");
+    return;
+  }
+
+  resetUnknownResults();
+  hideUnknownError();
+  unknownState[kind] = file;
+  const zone = document.querySelector(`[data-unknown-dropzone="${kind}"]`);
+  zone.classList.add("has-file");
+  zone.querySelector(".drop-empty").hidden = true;
+  zone.querySelector(".file-selected").hidden = false;
+  zone.querySelector(".file-name").textContent = file.name;
+  zone.querySelector(".file-size").textContent = `${formatSize(file.size)} · 已选择，待分析`;
+  updateUnknownReadiness();
+}
+
+function clearUnknownFile(kind) {
+  if (unknownState.isAnalyzing) return;
+  resetUnknownResults();
+  hideUnknownError();
+  unknownState[kind] = null;
+  const zone = document.querySelector(`[data-unknown-dropzone="${kind}"]`);
+  zone.classList.remove("has-file");
+  zone.querySelector("input").value = "";
+  zone.querySelector(".drop-empty").hidden = false;
+  zone.querySelector(".file-selected").hidden = true;
+  updateUnknownReadiness();
+}
+
+function setUnknownRequirement(name, complete) {
+  const item = document.querySelector(`[data-unknown-requirement="${name}"]`);
+  item.classList.toggle("done", complete);
+  item.querySelector("i").innerHTML = complete ? CHECK_ICON : "";
+  item.querySelector("em").textContent = complete ? "已选择" : "待选择";
+}
+
+function updateUnknownReadiness() {
+  const selectedCount = Number(Boolean(unknownState.unknown)) + Number(Boolean(unknownState.knowledge));
+  const readyCount = selectedCount + 1;
+  const percent = Math.round((readyCount / 3) * 100);
+  const allReady = selectedCount === 2;
+
+  document.querySelector("#unknown-file-readiness").innerHTML = `<span>${selectedCount} / 2</span> 项文件已选择`;
+  document.querySelector("#unknown-score-value").textContent = String(percent);
+  document.querySelector("#unknown-score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
+  document.querySelector("#unknown-readiness-title").textContent = allReady ? "可以开始分析" : "分析规则已就绪";
+  document.querySelector("#unknown-readiness-copy").textContent = allReady ? "两个分析文件均已选择" : "请补充两份分析文件";
+  setUnknownRequirement("unknown", Boolean(unknownState.unknown));
+  setUnknownRequirement("knowledge", Boolean(unknownState.knowledge));
+
+  unknownAnalyzeButton.disabled = !allReady || unknownState.isAnalyzing;
+  const label = unknownAnalyzeButton.querySelector("span");
+  if (unknownState.isAnalyzing) label.textContent = "正在分析…";
+  else if (unknownState.analysisId) label.textContent = "重新分析";
+  else if (allReady) label.textContent = "开始分析";
+  else label.textContent = "请先选择两个文件";
+}
+
+function setUnknownAnalyzing(isAnalyzing) {
+  unknownState.isAnalyzing = isAnalyzing;
+  unknownAnalyzeButton.setAttribute("aria-busy", String(isAnalyzing));
+  unknownAnalyzeButton.classList.toggle("loading", isAnalyzing);
+  document.querySelectorAll("#view-unknown-question .unknown-dropzone input, #view-unknown-question .remove-file").forEach((element) => {
+    element.disabled = isAnalyzing;
+  });
+  updateUnknownReadiness();
+}
+
+function appendUnknownRows(body, rows, columns, emptyText) {
+  body.replaceChildren();
+  if (!rows.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = columns.length;
+    cell.className = "unknown-table-empty";
+    cell.textContent = emptyText;
+    row.appendChild(cell);
+    body.appendChild(row);
+    return;
+  }
+  rows.forEach((item) => {
+    const row = document.createElement("tr");
+    columns.forEach((column) => {
+      const cell = document.createElement("td");
+      const value = column.value(item);
+      cell.textContent = value ?? "";
+      if (column.className) cell.classList.add(column.className);
+      row.appendChild(cell);
+    });
+    body.appendChild(row);
+  });
+}
+
+function formatInferredQuestion(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  return text.endsWith("（推断）") ? text : `${text}（推断）`;
+}
+
+function selectUnknownTab(name) {
+  document.querySelectorAll("[data-unknown-tab]").forEach((button) => {
+    const active = button.dataset.unknownTab === name;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  document.querySelectorAll("[data-unknown-panel]").forEach((panel) => {
+    const active = panel.dataset.unknownPanel === name;
+    panel.classList.toggle("active", active);
+    panel.hidden = !active;
+  });
+}
+
+function renderUnknownResults(payload) {
+  const summary = payload.summary;
+  document.querySelector("#unknown-new-count").textContent = formatNumber(summary.new_faq_count);
+  document.querySelector("#unknown-covered-count").textContent = formatNumber(summary.covered_count);
+  document.querySelector("#unknown-manual-count").textContent = formatNumber(summary.manual_review_count);
+  document.querySelector("#unknown-new-tab-count").textContent = formatNumber(summary.new_faq_count);
+  document.querySelector("#unknown-covered-tab-count").textContent = formatNumber(summary.covered_count);
+  document.querySelector("#unknown-manual-tab-count").textContent = formatNumber(summary.manual_review_count);
+
+  appendUnknownRows(
+    document.querySelector("#unknown-new-faq-body"),
+    payload.new_faq_candidates,
+    [
+      { value: (item) => item.standard_question },
+      { value: (item) => item.category },
+      { value: (item) => item.original_questions.join("\n"), className: "original-questions" },
+      { value: (item) => formatNumber(item.inquiry_count), className: "number-cell" },
+      { value: (item) => item.recommendation, className: "recommendation-cell" },
+    ],
+    "本次没有进入最终筛选的新增FAQ候选。",
+  );
+  appendUnknownRows(
+    document.querySelector("#unknown-covered-body"),
+    payload.covered_faqs,
+    [
+      { value: (item) => item.standard_question },
+      { value: (item) => item.matched_knowledge_question },
+      { value: (item) => `${item.match_rate}%`, className: "match-rate-cell" },
+      { value: (item) => item.reason },
+    ],
+    "本次没有判定为已有FAQ覆盖的问题。",
+  );
+  appendUnknownRows(
+    document.querySelector("#unknown-manual-body"),
+    payload.manual_review,
+    [
+      { value: (item) => item.original_questions.join("\n"), className: "original-questions" },
+      { value: (item) => formatInferredQuestion(item.standard_question), className: "inferred-question" },
+      { value: (item) => item.uncertain_reason },
+      { value: (item) => item.confirmation_point },
+    ],
+    "本次没有需要人工确认的问题。",
+  );
+
+  selectUnknownTab("new");
+  unknownResultPlaceholder.hidden = true;
+  unknownResultPlaceholder.classList.remove("analyzing");
+  unknownAnalysisResults.hidden = false;
+  unknownDownloadButton.disabled = false;
+  document.querySelector("#unknown-result-description").textContent = `分析完成 · 高频疑似新增问题${formatNumber(summary.high_frequency_count)}项`;
+}
+
+async function runUnknownAnalysis() {
+  if (!unknownState.unknown || !unknownState.knowledge || unknownState.isAnalyzing) {
+    showUnknownError("请先选择未知问题Excel和AI知识库Excel。");
+    return;
+  }
+
+  hideUnknownError();
+  unknownDownloadButton.disabled = true;
+  setUnknownAnalyzing(true);
+  unknownAnalysisResults.hidden = true;
+  unknownResultPlaceholder.hidden = false;
+  unknownResultPlaceholder.classList.add("analyzing");
+  document.querySelector("#unknown-empty-title").textContent = "正在分析";
+  document.querySelector("#unknown-empty-copy").textContent = "正在清洗归纳、匹配知识库并生成完整Excel，请稍候…";
+  document.querySelector("#unknown-result-description").textContent = "正在调用已验证的未知问题处理模块";
+
+  const formData = new FormData();
+  formData.append("unknown_file", unknownState.unknown);
+  formData.append("knowledge_file", unknownState.knowledge);
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 300000);
+  try {
+    const response = await fetch("/api/v1/unknown-issue/analyze", {
+      method: "POST",
+      body: formData,
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(await unknownResponseMessage(response));
+
+    const payload = await response.json();
+    unknownState.analysisId = payload.analysis_id;
+    unknownState.downloadUrl = payload.download_url;
+    unknownState.downloadName = payload.file_name;
+    renderUnknownResults(payload);
+    showToast("未知问题分析完成，完整Excel已生成。");
+  } catch (error) {
+    const message = error.name === "AbortError"
+      ? "分析等待时间过长，请稍后重试。"
+      : (/fetch/i.test(error.message) ? "无法连接本地分析服务，请确认服务正在运行。" : error.message);
+    unknownState.analysisId = null;
+    unknownState.downloadUrl = null;
+    unknownState.downloadName = null;
+    unknownResultPlaceholder.classList.remove("analyzing");
+    document.querySelector("#unknown-empty-title").textContent = "分析未完成";
+    document.querySelector("#unknown-empty-copy").textContent = message;
+    document.querySelector("#unknown-result-description").textContent = "请根据提示检查配置或输入文件后重试";
+    showUnknownError(message);
+  } finally {
+    window.clearTimeout(timeoutId);
+    setUnknownAnalyzing(false);
+  }
+}
+
+async function downloadUnknownResult() {
+  if (!unknownState.downloadUrl || unknownDownloadButton.disabled) return;
+  const label = unknownDownloadButton.querySelector("span");
+  unknownDownloadButton.disabled = true;
+  label.textContent = "正在下载…";
+  try {
+    const response = await fetch(unknownState.downloadUrl);
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = unknownState.downloadName || "未知问题分析结果.xlsx";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+    showToast("完整分析Excel下载已开始。");
+  } catch (error) {
+    const message = /fetch/i.test(error.message) ? "无法连接本地下载服务，请确认服务正在运行。" : error.message;
+    showUnknownError(message);
+  } finally {
+    unknownDownloadButton.disabled = !unknownState.downloadUrl;
+    label.textContent = "下载完整分析Excel";
+  }
+}
+
+function showReportError(message) {
+  reportGenerationError.textContent = message;
+  reportGenerationError.hidden = false;
+  showToast(message);
+}
+
+function hideReportError() {
+  reportGenerationError.hidden = true;
+  reportGenerationError.textContent = "";
+}
+
+function resetReportResult() {
+  reportState.reportId = null;
+  reportState.openUrl = null;
+  reportState.downloadUrl = null;
+  reportState.downloadName = null;
+  reportOpenButton.disabled = true;
+  reportDownloadButton.disabled = true;
+  reportGenerationResults.hidden = true;
+  reportResultPlaceholder.hidden = false;
+  reportResultPlaceholder.classList.remove("analyzing");
+  document.querySelector("#report-empty-title").textContent = "等待生成周报";
+  document.querySelector("#report-empty-copy").textContent = "上传三份Excel后点击“生成周报”，结果将在此处提供。";
+  document.querySelector("#report-result-description").textContent = "生成完成后可直接打开或下载HTML周报";
+}
+
+function setReportFile(kind, file) {
+  if (!file || reportState.isGenerating) return;
+  if (!isValidExcel(file)) {
+    showReportError("文件格式不正确，当前仅支持 .xlsx 文件。");
+    return;
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    showReportError("单个Excel文件不能超过50 MB。");
+    return;
+  }
+
+  resetReportResult();
+  hideReportError();
+  reportState[kind] = file;
+  const zone = document.querySelector(`[data-report-dropzone="${kind}"]`);
+  zone.classList.add("has-file");
+  zone.querySelector(".drop-empty").hidden = true;
+  zone.querySelector(".file-selected").hidden = false;
+  zone.querySelector(".file-name").textContent = file.name;
+  zone.querySelector(".file-size").textContent = `${formatSize(file.size)} · 已选择，待生成`;
+  updateReportReadiness();
+}
+
+function clearReportFile(kind) {
+  if (reportState.isGenerating) return;
+  resetReportResult();
+  hideReportError();
+  reportState[kind] = null;
+  const zone = document.querySelector(`[data-report-dropzone="${kind}"]`);
+  zone.classList.remove("has-file");
+  zone.querySelector("input").value = "";
+  zone.querySelector(".drop-empty").hidden = false;
+  zone.querySelector(".file-selected").hidden = true;
+  updateReportReadiness();
+}
+
+function setReportRequirement(name, complete) {
+  const item = document.querySelector(`[data-report-requirement="${name}"]`);
+  item.classList.toggle("done", complete);
+  item.querySelector("i").innerHTML = complete ? CHECK_ICON : "";
+  item.querySelector("em").textContent = complete ? (name === "rules" ? "已配置" : "已选择") : "待选择";
+}
+
+function updateReportReadiness() {
+  const selectedCount = Number(Boolean(reportState.callAi))
+    + Number(Boolean(reportState.hotIntent))
+    + Number(Boolean(reportState.knowledgeBase));
+  const percent = (selectedCount + 1) * 25;
+  const allReady = selectedCount === 3;
+
+  document.querySelector("#report-file-readiness").innerHTML = `<span>${selectedCount} / 3</span> 项文件已选择`;
+  document.querySelector("#report-score-value").textContent = String(percent);
+  document.querySelector("#report-score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
+  document.querySelector("#report-readiness-title").textContent = allReady ? "可以生成周报" : "规则与模板已就绪";
+  document.querySelector("#report-readiness-copy").textContent = allReady ? "三份数据文件均已选择" : "请补充三份数据文件";
+  setReportRequirement("callAi", Boolean(reportState.callAi));
+  setReportRequirement("hotIntent", Boolean(reportState.hotIntent));
+  setReportRequirement("knowledgeBase", Boolean(reportState.knowledgeBase));
+  setReportRequirement("rules", true);
+
+  reportGenerateButton.disabled = !allReady || reportState.isGenerating;
+  const label = reportGenerateButton.querySelector("span");
+  if (reportState.isGenerating) label.textContent = "正在生成…";
+  else if (reportState.reportId) label.textContent = "重新生成";
+  else if (allReady) label.textContent = "生成周报";
+  else label.textContent = "请先选择三份文件";
+}
+
+function setReportGenerating(isGenerating) {
+  reportState.isGenerating = isGenerating;
+  reportGenerateButton.setAttribute("aria-busy", String(isGenerating));
+  reportGenerateButton.classList.toggle("loading", isGenerating);
+  document.querySelectorAll("#view-weekly-report .report-dropzone input, #view-weekly-report .remove-file, #report-new-questions").forEach((element) => {
+    element.disabled = isGenerating;
+  });
+  updateReportReadiness();
+}
+
+function renderReportResult(payload) {
+  reportResultPlaceholder.hidden = true;
+  reportResultPlaceholder.classList.remove("analyzing");
+  reportGenerationResults.hidden = false;
+  reportOpenButton.disabled = false;
+  reportDownloadButton.disabled = false;
+  document.querySelector("#report-status").textContent = payload.message || "生成完成";
+  document.querySelector("#report-period").textContent = payload.report_period.display_text;
+  document.querySelector("#report-result-description").textContent = `生成完成 · ${payload.report_period.display_text}`;
+}
+
+async function runReportGeneration() {
+  if (!reportState.callAi || !reportState.hotIntent || !reportState.knowledgeBase || reportState.isGenerating) {
+    showReportError("请先选择AI读取数据表、本期热门意图和AI知识库全集三份Excel。");
+    return;
+  }
+
+  hideReportError();
+  resetReportResult();
+  setReportGenerating(true);
+  reportResultPlaceholder.classList.add("analyzing");
+  document.querySelector("#report-empty-title").textContent = "正在生成周报";
+  document.querySelector("#report-empty-copy").textContent = "正在解析Excel、校验report-data并注入固定HTML模板，请稍候…";
+  document.querySelector("#report-result-description").textContent = "正在调用已验证的数据构建与HTML生成模块";
+
+  const formData = new FormData();
+  formData.append("call_ai_file", reportState.callAi);
+  formData.append("hot_intent_file", reportState.hotIntent);
+  formData.append("knowledge_base_file", reportState.knowledgeBase);
+  if (reportNewQuestions.value.trim()) formData.append("new_questions", reportNewQuestions.value);
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 300000);
+  try {
+    const response = await fetch("/api/v1/weekly-report/generate", {
+      method: "POST",
+      body: formData,
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+
+    const payload = await response.json();
+    reportState.reportId = payload.report_id;
+    reportState.openUrl = payload.open_url;
+    reportState.downloadUrl = payload.download_url;
+    reportState.downloadName = payload.file_name;
+    renderReportResult(payload);
+    showToast("周报生成完成，可以打开或下载HTML。 ");
+  } catch (error) {
+    const message = error.name === "AbortError"
+      ? "周报生成等待时间过长，请稍后重试。"
+      : (/fetch/i.test(error.message) ? "无法连接本地生成服务，请确认服务正在运行。" : error.message);
+    reportState.reportId = null;
+    reportState.openUrl = null;
+    reportState.downloadUrl = null;
+    reportState.downloadName = null;
+    reportResultPlaceholder.classList.remove("analyzing");
+    document.querySelector("#report-empty-title").textContent = "周报生成失败";
+    document.querySelector("#report-empty-copy").textContent = message;
+    document.querySelector("#report-result-description").textContent = "请根据提示检查上传文件后重试";
+    showReportError(message);
+  } finally {
+    window.clearTimeout(timeoutId);
+    setReportGenerating(false);
+  }
+}
+
+function openReportResult() {
+  if (!reportState.openUrl || reportOpenButton.disabled) return;
+  const opened = window.open(reportState.openUrl, "_blank");
+  if (opened) opened.opener = null;
+  else showReportError("浏览器阻止了新窗口，请允许弹出窗口后重试。");
+}
+
+async function downloadReportResult() {
+  if (!reportState.downloadUrl || reportDownloadButton.disabled) return;
+  const label = reportDownloadButton.querySelector("span");
+  reportDownloadButton.disabled = true;
+  label.textContent = "正在下载…";
+  try {
+    const response = await fetch(reportState.downloadUrl);
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = reportState.downloadName || "同仁医院周报.html";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+    showToast("HTML周报下载已开始。");
+  } catch (error) {
+    const message = /fetch/i.test(error.message) ? "无法连接本地下载服务，请确认服务正在运行。" : error.message;
+    showReportError(message);
+  } finally {
+    reportDownloadButton.disabled = !reportState.downloadUrl;
+    label.textContent = "下载HTML";
+  }
+}
+
+document.querySelectorAll(".nav-item").forEach((item) => {
+  item.addEventListener("click", () => navigate(item.dataset.view));
+});
+
+document.querySelectorAll(".dropzone").forEach((zone) => {
+  const kind = zone.dataset.dropzone;
+  const input = zone.querySelector("input");
+  zone.addEventListener("click", (event) => {
+    if (!state.isAnalyzing && !event.target.closest(".remove-file")) input.click();
+  });
+  zone.addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && !state.isAnalyzing) {
+      event.preventDefault();
+      input.click();
+    }
+  });
+  input.addEventListener("change", () => setFile(kind, input.files[0]));
+  zone.querySelector(".remove-file").addEventListener("click", (event) => {
+    event.stopPropagation();
+    clearFile(kind);
+  });
+  ["dragenter", "dragover"].forEach((eventName) => {
+    zone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      if (!state.isAnalyzing) zone.classList.add("dragging");
+    });
+  });
+  ["dragleave", "drop"].forEach((eventName) => {
+    zone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      zone.classList.remove("dragging");
+    });
+  });
+  zone.addEventListener("drop", (event) => setFile(kind, event.dataTransfer.files[0]));
+});
+
+document.querySelectorAll(".unknown-dropzone").forEach((zone) => {
+  const kind = zone.dataset.unknownDropzone;
+  const input = zone.querySelector("input");
+  zone.addEventListener("click", (event) => {
+    if (!unknownState.isAnalyzing && !event.target.closest(".remove-file")) input.click();
+  });
+  zone.addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && !unknownState.isAnalyzing) {
+      event.preventDefault();
+      input.click();
+    }
+  });
+  input.addEventListener("change", () => setUnknownFile(kind, input.files[0]));
+  zone.querySelector(".remove-file").addEventListener("click", (event) => {
+    event.stopPropagation();
+    clearUnknownFile(kind);
+  });
+  ["dragenter", "dragover"].forEach((eventName) => {
+    zone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      if (!unknownState.isAnalyzing) zone.classList.add("dragging");
+    });
+  });
+  ["dragleave", "drop"].forEach((eventName) => {
+    zone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      zone.classList.remove("dragging");
+    });
+  });
+  zone.addEventListener("drop", (event) => setUnknownFile(kind, event.dataTransfer.files[0]));
+});
+
+document.querySelectorAll(".report-dropzone").forEach((zone) => {
+  const kind = zone.dataset.reportDropzone;
+  const input = zone.querySelector("input");
+  zone.addEventListener("click", (event) => {
+    if (!reportState.isGenerating && !event.target.closest(".remove-file")) input.click();
+  });
+  zone.addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && !reportState.isGenerating) {
+      event.preventDefault();
+      input.click();
+    }
+  });
+  input.addEventListener("change", () => setReportFile(kind, input.files[0]));
+  zone.querySelector(".remove-file").addEventListener("click", (event) => {
+    event.stopPropagation();
+    clearReportFile(kind);
+  });
+  ["dragenter", "dragover"].forEach((eventName) => {
+    zone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      if (!reportState.isGenerating) zone.classList.add("dragging");
+    });
+  });
+  ["dragleave", "drop"].forEach((eventName) => {
+    zone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      zone.classList.remove("dragging");
+    });
+  });
+  zone.addEventListener("drop", (event) => setReportFile(kind, event.dataTransfer.files[0]));
+});
+
+document.querySelectorAll("[data-unknown-tab]").forEach((button) => {
+  button.addEventListener("click", () => selectUnknownTab(button.dataset.unknownTab));
+});
+
+["dragover", "drop"].forEach((eventName) => {
+  document.addEventListener(eventName, (event) => event.preventDefault());
+});
+
+function handlePeriodInput() {
+  if (state.isAnalyzing) return;
+  resetResults();
+  syncDateError();
+  updateReadiness();
+}
+
+[startDate, endDate].forEach((input) => {
+  ["input", "change"].forEach((eventName) => input.addEventListener(eventName, handlePeriodInput));
+});
+
+analyzeButton.addEventListener("click", runAnalysis);
+downloadButton.addEventListener("click", downloadResult);
+unknownAnalyzeButton.addEventListener("click", runUnknownAnalysis);
+unknownDownloadButton.addEventListener("click", downloadUnknownResult);
+reportGenerateButton.addEventListener("click", runReportGeneration);
+reportOpenButton.addEventListener("click", openReportResult);
+reportDownloadButton.addEventListener("click", downloadReportResult);
+reportNewQuestions.addEventListener("input", () => {
+  if (!reportState.isGenerating) resetReportResult();
+});
+
+document.querySelectorAll("[data-open-requirements]").forEach((button) => {
+  button.addEventListener("click", (event) => openRequirements(event.currentTarget));
+});
+document.querySelector("#help-button").addEventListener("click", (event) => openRequirements(event.currentTarget));
+document.querySelector(".modal-close").addEventListener("click", closeRequirements);
+document.querySelector(".modal-confirm").addEventListener("click", closeRequirements);
+modal.addEventListener("click", (event) => {
+  if (event.target === modal) closeRequirements();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !modal.hidden) closeRequirements();
+});
+
+document.querySelector("#mobile-menu").addEventListener("click", (event) => {
+  const isOpen = sidebar.classList.toggle("open");
+  event.currentTarget.setAttribute("aria-expanded", String(isOpen));
+});
+
+window.addEventListener("hashchange", () => navigate(window.location.hash.slice(1)));
+updateReadiness();
+updateUnknownReadiness();
+updateReportReadiness();
+navigate(window.location.hash.slice(1) || "hot-intent");

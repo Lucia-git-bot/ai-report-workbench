@@ -1,0 +1,323 @@
+{
+  "schemaVersion": "1.1.0",
+  "basicInfo": {
+    "clientName": "同仁医院",
+    "reportPeriod": {
+      "startDate": "2026-08-17",
+      "endDate": "2026-08-23",
+      "displayText": "2026.8.17—2026.8.23"
+    },
+    "sourceFiles": {
+      "mainDataWorkbook": "AI读取数据表（08.17-08.23）.xlsx",
+      "hotIntentWorkbook": "同仁医院本期热门意图--新.xlsx",
+      "knowledgeBaseWorkbook": "同仁医院AI知识库全集.xlsx"
+    }
+  },
+  "callOverview": {
+    "summary": {
+      "totalInboundCalls": 8407,
+      "switchboardExternalInboundCalls": 6546,
+      "inbound400Calls": 1861,
+      "transferTo400ServiceCenterCalls": 2409,
+      "transferToOfficeExtensionCalls": 3289,
+      "afterHoursTransferToLogisticsCalls": 119,
+      "hangupAfterWelcomeCalls": 729,
+      "serviceCenterInboundCalls": 4270,
+      "serviceCenterAnsweredCalls": 3976,
+      "overallInboundAnswerRate": 0.931147540983607,
+      "manualInboundCalls": 2703,
+      "manualAnsweredCalls": 2202,
+      "manualAnswerRate": 0.81465038845727,
+      "outboundCalls": 374,
+      "outboundAnsweredCalls": 183,
+      "outboundAnswerRate": 0.489304812834225,
+      "averageCallDurationSeconds": 69
+    },
+    "dailyTrend": [
+      {
+        "date": "2026-08-17",
+        "totalInboundCalls": 1452,
+        "switchboardExternalInboundCalls": 1154,
+        "inbound400Calls": 298,
+        "serviceCenterInboundCalls": 712,
+        "serviceCenterAnsweredCalls": 669,
+        "overallInboundAnswerRate": 0.939606741573034,
+        "manualInboundCalls": 477,
+        "manualAnsweredCalls": 400,
+        "manualAnswerRate": 0.838574423480084,
+        "outboundCalls": 28,
+        "outboundAnsweredCalls": 9,
+        "outboundAnswerRate": 0.321428571428571
+      },
+      {
+        "date": "2026-08-18",
+        "totalInboundCalls": 1432,
+        "switchboardExternalInboundCalls": 1119,
+        "inbound400Calls": 313,
+        "serviceCenterInboundCalls": 699,
+        "serviceCenterAnsweredCalls": 641,
+        "overallInboundAnswerRate": 0.917024320457797,
+        "manualInboundCalls": 452,
+        "manualAnsweredCalls": 362,
+        "manualAnswerRate": 0.800884955752212,
+        "outboundCalls": 90,
+        "outboundAnsweredCalls": 47,
+        "outboundAnswerRate": 0.522222222222222
+      },
+      {
+        "date": "2026-08-19",
+        "totalInboundCalls": 1217,
+        "switchboardExternalInboundCalls": 952,
+        "inbound400Calls": 265,
+        "serviceCenterInboundCalls": 599,
+        "serviceCenterAnsweredCalls": 561,
+        "overallInboundAnswerRate": 0.936560934891486,
+        "manualInboundCalls": 394,
+        "manualAnsweredCalls": 331,
+        "manualAnswerRate": 0.84010152284264,
+        "outboundCalls": 72,
+        "outboundAnsweredCalls": 25,
+        "outboundAnswerRate": 0.347222222222222
+      },
+      {
+        "date": "2026-08-20",
+        "totalInboundCalls": 1238,
+        "switchboardExternalInboundCalls": 984,
+        "inbound400Calls": 254,
+        "serviceCenterInboundCalls": 555,
+        "serviceCenterAnsweredCalls": 537,
+        "overallInboundAnswerRate": 0.967567567567568,
+        "manualInboundCalls": 349,
+        "manualAnsweredCalls": 310,
+        "manualAnswerRate": 0.888252148997135,
+        "outboundCalls": 49,
+        "outboundAnsweredCalls": 26,
+        "outboundAnswerRate": 0.530612244897959
+      },
+      {
+        "date": "2026-08-21",
+        "totalInboundCalls": 1317,
+        "switchboardExternalInboundCalls": 1049,
+        "inbound400Calls": 268,
+        "serviceCenterInboundCalls": 663,
+        "serviceCenterAnsweredCalls": 605,
+        "overallInboundAnswerRate": 0.912518853695324,
+        "manualInboundCalls": 424,
+        "manualAnsweredCalls": 340,
+        "manualAnswerRate": 0.80188679245283,
+        "outboundCalls": 100,
+        "outboundAnsweredCalls": 53,
+        "outboundAnswerRate": 0.53
+      },
+      {
+        "date": "2026-08-22",
+        "totalInboundCalls": 940,
+        "switchboardExternalInboundCalls": 672,
+        "inbound400Calls": 268,
+        "serviceCenterInboundCalls": 577,
+        "serviceCenterAnsweredCalls": 530,
+        "overallInboundAnswerRate": 0.918544194107452,
+        "manualInboundCalls": 329,
+        "manualAnsweredCalls": 241,
+        "manualAnswerRate": 0.732522796352584,
+        "outboundCalls": 24,
+        "outboundAnsweredCalls": 13,
+        "outboundAnswerRate": 0.541666666666667
+      },
+      {
+        "date": "2026-08-23",
+        "totalInboundCalls": 811,
+        "switchboardExternalInboundCalls": 616,
+        "inbound400Calls": 195,
+        "serviceCenterInboundCalls": 465,
+        "serviceCenterAnsweredCalls": 433,
+        "overallInboundAnswerRate": 0.931182795698925,
+        "manualInboundCalls": 278,
+        "manualAnsweredCalls": 218,
+        "manualAnswerRate": 0.784172661870504,
+        "outboundCalls": 11,
+        "outboundAnsweredCalls": 10,
+        "outboundAnswerRate": 0.909090909090909
+      }
+    ],
+    "weekOverWeek": [
+      {
+        "metricKey": "totalInboundCalls",
+        "label": "总呼入电话量",
+        "unit": "count",
+        "currentValue": 8407,
+        "previousValue": 8705,
+        "absoluteChange": -298,
+        "changeRate": -0.034233199310741,
+        "direction": "down",
+        "displayText": "↓3.42%"
+      },
+      {
+        "metricKey": "serviceCenterInboundCalls",
+        "label": "400服务中心呼入量",
+        "unit": "count",
+        "currentValue": 4270,
+        "previousValue": 4239,
+        "absoluteChange": 31,
+        "changeRate": 0.00731304552960604,
+        "direction": "up",
+        "displayText": "↑0.73%"
+      },
+      {
+        "metricKey": "overallInboundAnswerRate",
+        "label": "400服务中心整体接通率",
+        "unit": "rate",
+        "currentValue": 0.931147540983607,
+        "previousValue": 0.923330974286388,
+        "absoluteChange": 0.007816566697219,
+        "changeRate": 0.00846561732997173,
+        "direction": "up",
+        "displayText": "↑0.85%"
+      },
+      {
+        "metricKey": "manualAnswerRate",
+        "label": "人工接通率",
+        "unit": "rate",
+        "currentValue": 0.81465038845727,
+        "previousValue": 0.799927113702624,
+        "absoluteChange": 0.014723274754646,
+        "changeRate": 0.0184057703538713,
+        "direction": "up",
+        "displayText": "↑1.84%"
+      },
+      {
+        "metricKey": "outboundCalls",
+        "label": "呼出电话量",
+        "unit": "count",
+        "currentValue": 374,
+        "previousValue": 309,
+        "absoluteChange": 65,
+        "changeRate": 0.210355987055016,
+        "direction": "up",
+        "displayText": "↑21.04%"
+      },
+      {
+        "metricKey": "outboundAnswerRate",
+        "label": "呼出接通率",
+        "unit": "rate",
+        "currentValue": 0.489304812834225,
+        "previousValue": 0.543689320388349,
+        "absoluteChange": -0.054384507554124,
+        "changeRate": -0.100028647822765,
+        "direction": "down",
+        "displayText": "↓10.00%"
+      }
+    ]
+  },
+  "answerWithin20Seconds": {
+    "within20SecondsCalls": 1607,
+    "denominatorManualCalls": 2703,
+    "currentRate": 0.594524602293748,
+    "previousRate": 0.585276967930029,
+    "absoluteChange": 0.009247634363719,
+    "changeRate": 0.0158004412789813,
+    "direction": "up",
+    "displayText": "↑1.58%",
+    "dailyTrend": [
+      { "date": "2026-08-17", "within20SecondsCalls": 281, "denominatorManualCalls": 477, "rate": 0.589098532494759 },
+      { "date": "2026-08-18", "within20SecondsCalls": 247, "denominatorManualCalls": 452, "rate": 0.54646017699115 },
+      { "date": "2026-08-19", "within20SecondsCalls": 233, "denominatorManualCalls": 394, "rate": 0.591370558375635 },
+      { "date": "2026-08-20", "within20SecondsCalls": 234, "denominatorManualCalls": 349, "rate": 0.670487106017192 },
+      { "date": "2026-08-21", "within20SecondsCalls": 266, "denominatorManualCalls": 424, "rate": 0.627358490566038 },
+      { "date": "2026-08-22", "within20SecondsCalls": 184, "denominatorManualCalls": 329, "rate": 0.559270516717325 },
+      { "date": "2026-08-23", "within20SecondsCalls": 162, "denominatorManualCalls": 278, "rate": 0.58273381294964 }
+    ]
+  },
+  "satisfaction": {
+    "responseCount": 1,
+    "positiveCount": 1
+  },
+  "aiAutoResolution": {
+    "aiSessions": 2076,
+    "fullyResolvedSessions": 1567,
+    "currentRate": 0.754816955684008,
+    "previousRate": 0.756196256954982,
+    "absoluteChange": -0.001379301270974,
+    "changeRate": -0.00182399907205096,
+    "direction": "down",
+    "displayText": "↓0.18%",
+    "dailyTrend": [
+      { "date": "2026-08-17", "aiSessions": 327, "fullyResolvedSessions": 235, "rate": 0.718654434250765 },
+      { "date": "2026-08-18", "aiSessions": 327, "fullyResolvedSessions": 247, "rate": 0.755351681957187 },
+      { "date": "2026-08-19", "aiSessions": 289, "fullyResolvedSessions": 205, "rate": 0.709342560553633 },
+      { "date": "2026-08-20", "aiSessions": 266, "fullyResolvedSessions": 206, "rate": 0.774436090225564 },
+      { "date": "2026-08-21", "aiSessions": 306, "fullyResolvedSessions": 239, "rate": 0.781045751633987 },
+      { "date": "2026-08-22", "aiSessions": 320, "fullyResolvedSessions": 248, "rate": 0.775 },
+      { "date": "2026-08-23", "aiSessions": 241, "fullyResolvedSessions": 187, "rate": 0.775933609958506 }
+    ],
+    "monthlyTrend": [
+      { "month": "2025-04", "rate": 0.567 },
+      { "month": "2025-05", "rate": 0.585 },
+      { "month": "2025-06", "rate": 0.691 },
+      { "month": "2025-07", "rate": 0.721 },
+      { "month": "2025-08", "rate": 0.726 },
+      { "month": "2025-09", "rate": 0.712 },
+      { "month": "2025-10", "rate": 0.706 },
+      { "month": "2025-11", "rate": 0.676 },
+      { "month": "2025-12", "rate": 0.67 },
+      { "month": "2026-01", "rate": 0.704 },
+      { "month": "2026-02", "rate": 0.749 },
+      { "month": "2026-03", "rate": 0.724 },
+      { "month": "2026-04", "rate": 0.715 },
+      { "month": "2026-05", "rate": 0.728 },
+      { "month": "2026-06", "rate": 0.734 },
+      { "month": "2026-07", "rate": 0.752573895715709 }
+    ]
+  },
+  "hotIntents": {
+    "totalValidIntentCount": 104,
+    "totalHitCount": 886,
+    "top20": [
+      { "rank": 1, "intentName": "服务-预约挂号", "hitCount": 162, "share": 0.182844243792325, "rankChange": { "type": "same", "value": 0, "displayText": "—" } },
+      { "rank": 2, "intentName": "服务-联系指定科室", "hitCount": 140, "share": 0.158013544018059, "rankChange": { "type": "same", "value": 0, "displayText": "—" } },
+      { "rank": 3, "intentName": "请求投诉", "hitCount": 67, "share": 0.0756207674943567, "rankChange": { "type": "same", "value": 0, "displayText": "—" } },
+      { "rank": 4, "intentName": "基础信息-开诊时间", "hitCount": 36, "share": 0.0406320541760722, "rankChange": { "type": "same", "value": 0, "displayText": "—" } },
+      { "rank": 5, "intentName": "体检-入职体检", "hitCount": 34, "share": 0.0383747178329571, "rankChange": { "type": "up", "value": 2, "displayText": "↑2" } },
+      { "rank": 6, "intentName": "服务-取消或修改预约", "hitCount": 28, "share": 0.0316027088036117, "rankChange": { "type": "down", "value": 1, "displayText": "↓1" } },
+      { "rank": 7, "intentName": "服务-口头咨询诊疗", "hitCount": 27, "share": 0.0304740406320542, "rankChange": { "type": "up", "value": 3, "displayText": "↑3" } },
+      { "rank": 8, "intentName": "医院-开诊要求", "hitCount": 27, "share": 0.0304740406320542, "rankChange": { "type": "up", "value": 1, "displayText": "↑1" } },
+      { "rank": 9, "intentName": "基础信息-急诊电话", "hitCount": 25, "share": 0.0282167042889391, "rankChange": { "type": "down", "value": 3, "displayText": "↓3" } },
+      { "rank": 10, "intentName": "办理健康证", "hitCount": 17, "share": 0.0191873589164786, "rankChange": { "type": "up", "value": 14, "displayText": "↑14" } },
+      { "rank": 11, "intentName": "儿科门急诊", "hitCount": 17, "share": 0.0191873589164786, "rankChange": { "type": "up", "value": 3, "displayText": "↑3" } },
+      { "rank": 12, "intentName": "服务-请求人工挂号或取消预约", "hitCount": 17, "share": 0.0191873589164786, "rankChange": { "type": "down", "value": 1, "displayText": "↓1" } },
+      { "rank": 13, "intentName": "急诊科室咨询", "hitCount": 17, "share": 0.0191873589164786, "rankChange": { "type": "down", "value": 5, "displayText": "↓5" } },
+      { "rank": 14, "intentName": "查内分泌", "hitCount": 16, "share": 0.018058690744921, "rankChange": { "type": "up", "value": 4, "displayText": "↑4" } },
+      { "rank": 15, "intentName": "咨询感冒发烧", "hitCount": 13, "share": 0.0146726862302483, "rankChange": { "type": "up", "value": 11, "displayText": "↑11" } },
+      { "rank": 16, "intentName": "咨询输液打针", "hitCount": 12, "share": 0.0135440180586907, "rankChange": { "type": "up", "value": 1, "displayText": "↑1" } },
+      { "rank": 17, "intentName": "诊疗项目-抽血时间", "hitCount": 10, "share": 0.0112866817155756, "rankChange": { "type": "up", "value": 15, "displayText": "↑15" } },
+      { "rank": 18, "intentName": "诊疗项目-口腔科就诊要求", "hitCount": 10, "share": 0.0112866817155756, "rankChange": { "type": "down", "value": 5, "displayText": "↓5" } },
+      { "rank": 19, "intentName": "服务-陈述不会预约", "hitCount": 9, "share": 0.0101580135440181, "rankChange": { "type": "down", "value": 7, "displayText": "↓7" } },
+      { "rank": 20, "intentName": "体检-体检报告", "hitCount": 9, "share": 0.0101580135440181, "rankChange": { "type": "up", "value": 2, "displayText": "↑2" } }
+    ],
+    "top3": [
+      { "rank": 1, "intentName": "服务-预约挂号", "hitCount": 162, "share": 0.182844243792325, "rankChange": { "type": "same", "value": 0, "displayText": "—" } },
+      { "rank": 2, "intentName": "服务-联系指定科室", "hitCount": 140, "share": 0.158013544018059, "rankChange": { "type": "same", "value": 0, "displayText": "—" } },
+      { "rank": 3, "intentName": "请求投诉", "hitCount": 67, "share": 0.0756207674943567, "rankChange": { "type": "same", "value": 0, "displayText": "—" } }
+    ],
+    "longTail": {
+      "startRank": 21,
+      "intentCount": 84,
+      "hitCount": 193,
+      "share": 0.217832957110609,
+      "items": []
+    }
+  },
+  "knowledgeBase": {
+    "totalEntries": 5,
+    "newEntryCount": 0,
+    "adjustedEntryCount": 0,
+    "items": [
+      { "sequenceNumber": 1, "originalQuestion": "告别", "originalAnswer": "感谢您的来电，再见。", "status": null, "remark": null, "isNew": false, "isAdjusted": false },
+      { "sequenceNumber": 2, "originalQuestion": "问候", "originalAnswer": "您好，请问有什么可以帮您的？", "status": null, "remark": null, "isNew": false, "isAdjusted": false },
+      { "sequenceNumber": 3, "originalQuestion": "重听", "originalAnswer": "请问有什么需要帮您？", "status": null, "remark": null, "isNew": false, "isAdjusted": false },
+      { "sequenceNumber": 4, "originalQuestion": "是否为机器人", "originalAnswer": "您好，我是同仁医院的AI机器人小助手，您可以对我说出您的需求，我将竭尽全力为您解答。", "status": null, "remark": null, "isNew": false, "isAdjusted": false },
+      { "sequenceNumber": 5, "originalQuestion": "确认", "originalAnswer": "还有什么可以帮您的？", "status": null, "remark": null, "isNew": false, "isAdjusted": false }
+    ]
+  },
+  "newQuestions": []
+}
