@@ -217,6 +217,10 @@ class UnknownIssueApiTests(unittest.TestCase):
         self.assertEqual(status_code, 400)
         self.assertIn("请上传未知问题Excel", json.loads(body)["detail"]["message"])
 
+    def test_local_ai_config_is_not_exposed_by_the_web_app(self) -> None:
+        status_code, _, _ = request("GET", "/config/ai.json")
+        self.assertEqual(status_code, 404)
+
     def test_uploading_two_excels_returns_three_result_groups(self) -> None:
         status_code, _, body = self.post_analysis()
         self.assertEqual(status_code, 200)
@@ -238,6 +242,13 @@ class UnknownIssueApiTests(unittest.TestCase):
         self.assertEqual(status_code, 200)
         self.assertTrue(
             any("AI Provider: test-provider" in message for message in captured.output)
+        )
+        self.assertTrue(
+            any(
+                "Unknown issue analysis completed" in message
+                and "elapsed_seconds=" in message
+                for message in captured.output
+            )
         )
 
     def test_download_returns_the_same_completed_analysis_workbook(self) -> None:
@@ -274,6 +285,8 @@ class UnknownIssueApiTests(unittest.TestCase):
                 "UNKNOWN_ISSUE_AI_PROVIDER": "",
                 "UNKNOWN_ISSUE_AI_REPLAY": "",
                 "UNKNOWN_ISSUE_AI_CONFIG_FILE": str(empty_config),
+                "COMPANY_AI_API_KEY": "",
+                "COMPANY_AI_USERNAME": "",
                 "UNKNOWN_ISSUE_AI_API_KEY": "",
                 "OPENAI_API_KEY": "",
                 "UNKNOWN_ISSUE_AI_MODEL": "",

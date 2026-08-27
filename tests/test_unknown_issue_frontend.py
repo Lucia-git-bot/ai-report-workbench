@@ -60,6 +60,15 @@ class UnknownIssueFrontendTests(unittest.TestCase):
         self.assertIn("payload.covered_faqs", script)
         self.assertIn("payload.manual_review", script)
 
+    def test_real_ai_frontend_waits_up_to_thirty_minutes(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        unknown_start = script.index("async function runUnknownAnalysis")
+        unknown_end = script.index("async function downloadUnknownResult", unknown_start)
+        unknown_analysis = script[unknown_start:unknown_end]
+        self.assertIn("const UNKNOWN_ANALYSIS_TIMEOUT_MS = 30 * 60 * 1000", script)
+        self.assertIn("controller.abort(), UNKNOWN_ANALYSIS_TIMEOUT_MS", unknown_analysis)
+        self.assertNotIn("controller.abort(), 300000", unknown_analysis)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -134,6 +134,16 @@ def get_ai_provider():
     return provider, provider.provider_label
 
 
+def _provider_runtime_label(provider: object, provider_label: str) -> str:
+    if isinstance(provider, OpenAIUnknownIssueAIProvider):
+        return f"real company AI provider (model={provider.settings.model})"
+    if isinstance(provider, DemoUnknownIssueAIProvider) or provider_label.startswith(
+        ("demo-", "replay:")
+    ):
+        return f"demo provider ({provider_label})"
+    return provider_label
+
+
 def _number_for_json(value: Decimal) -> int | float:
     integral = value.to_integral_value()
     return int(integral) if value == integral else float(value)
@@ -217,6 +227,8 @@ async def analyze(
     unknown_file: Annotated[UploadFile | None, File(description="未知问题 Excel")] = None,
     knowledge_file: Annotated[UploadFile | None, File(description="AI 知识库 Excel")] = None,
 ) -> dict[str, object]:
+    started_at = time.perf_counter()
+    analysis_id: str | None = None
     job_directory: Path | None = None
     completed = False
     try:
@@ -224,7 +236,10 @@ async def analyze(
         unknown_upload = _validate_upload(unknown_file, "未知问题")
         knowledge_upload = _validate_upload(knowledge_file, "AI知识库")
         provider, provider_label = get_ai_provider()
-        provider_logger.info("AI Provider: %s", provider_label)
+        provider_logger.info(
+            "AI Provider: %s",
+            _provider_runtime_label(provider, provider_label),
+        )
 
         analysis_id = uuid4().hex
         job_directory = _TEMP_ROOT / analysis_id
@@ -236,11 +251,17 @@ async def analyze(
         await _save_upload(unknown_upload, unknown_path, "未知问题")
         await _save_upload(knowledge_upload, knowledge_path, "AI知识库")
 
+        ai_started_at = time.perf_counter()
         analysis = await run_in_threadpool(
             analyze_unknown_issues,
             unknown_path,
             knowledge_path,
             provider,
+        )
+        provider_logger.info(
+            "Unknown issue AI pipeline completed analysis_id=%s elapsed_seconds=%.3f",
+            analysis_id,
+            time.perf_counter() - ai_started_at,
         )
         await run_in_threadpool(
             export_unknown_issue_excel,
@@ -253,6 +274,11 @@ async def analyze(
         knowledge_path.unlink(missing_ok=True)
         _RESULT_FILES[analysis_id] = output_path
         completed = True
+        provider_logger.info(
+            "Unknown issue analysis completed analysis_id=%s elapsed_seconds=%.3f",
+            analysis_id,
+            time.perf_counter() - started_at,
+        )
         return _analysis_response(analysis_id, analysis)
     except UploadRequestError as exc:
         raise _request_error("INVALID_INPUT", str(exc)) from None
@@ -263,6 +289,12 @@ async def analyze(
             status.HTTP_503_SERVICE_UNAVAILABLE,
         ) from None
     except UnknownIssueProcessingError as exc:
+        provider_logger.warning(
+            "Unknown issue analysis failed analysis_id=%s elapsed_seconds=%.3f error=%s",
+            analysis_id or "not-created",
+            time.perf_counter() - started_at,
+            exc,
+        )
         raise _request_error("PROCESSING_FAILED", str(exc)) from None
     except HTTPException:
         raise

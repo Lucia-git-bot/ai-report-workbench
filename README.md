@@ -60,35 +60,41 @@ PowerShell 用户也可以执行 `.\start.ps1`，两种入口使用同一个 Pyt
 
 当前MVP在没有配置API Key时，会自动使用已经通过历史验收的本地Demo回放，因此可以直接用同仁医院历史样例完成上传、分析、展示和Excel下载流程。
 
-本地Demo只用于当前历史样例演示，不代表对任意新数据进行了真实语义分析。未来配置API Key和模型后，系统会自动切换到OpenAI兼容的 `POST /chat/completions` Provider，无需修改处理器或网页。
+本地Demo只用于当前历史样例演示，不代表对任意新数据进行了真实语义分析。配置公司AI网关的API Key、UserName和模型后，系统会自动切换到真实公司AI Provider，通过标准OpenAI Chat Completions协议调用 `POST /chat/completions`，无需修改处理器或网页。
 
 自动模式的选择顺序为：显式自定义Provider、已配置的OpenAI兼容API、本地Demo。即使机器上残留了历史回放路径，只要API配置完整，仍会优先运行真实AI。
 
 ### 方式一：配置文件
 
-复制 `config/ai.example.json` 为 `config/ai.json`，填写：
+首次使用真实AI时，由用户本人在本机将 `config/ai.example.json` 复制为
+`config/ai.json`，然后手动填写以下四项：
 
 ```json
 {
   "unknown_issue": {
-    "base_url": "https://api.openai.com/v1",
-    "api_key": "你的API Key",
-    "model": "你的模型名称"
+    "base_url": "https://azure_openai.vocustcorp.com/openai/v1",
+    "api_key": "<YOUR_LOCAL_API_KEY>",
+    "username": "<YOUR_COMPANY_USERNAME>",
+    "model": "gpt-5.6-luna"
   }
 }
 ```
 
-`config/ai.json` 已加入 `.gitignore`，不会作为项目文件提交。
+`config/ai.json` 已加入 `.gitignore`，不会作为项目文件提交，也不会由网页静态目录提供访问。请勿将真实凭证写入README、源码或前端文件。配置保存后无需再打开PowerShell设置环境变量；关闭旧服务，再双击 `AI报告工作台.bat` 即可自动读取本地配置并启动。
 
 ### 方式二：环境变量
 
 ```powershell
-$env:UNKNOWN_ISSUE_AI_BASE_URL = "https://api.openai.com/v1"
-$env:UNKNOWN_ISSUE_AI_API_KEY = "你的API Key"
-$env:UNKNOWN_ISSUE_AI_MODEL = "你的模型名称"
+$env:COMPANY_AI_BASE_URL = "https://azure_openai.vocustcorp.com/openai/v1"
+$env:COMPANY_AI_API_KEY = "你的API Key"
+$env:COMPANY_AI_USERNAME = "你的公司UserName"
+$env:COMPANY_AI_MODEL = "gpt-5.6-luna"
+$env:UNKNOWN_ISSUE_AI_MODE = "auto"
 ```
 
-也兼容通用环境变量 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL`。环境变量优先于配置文件。修改配置后需要重启网页服务。
+推荐日常使用本地配置文件；环境变量适合临时覆盖或部署场景。统一支持以上四个 `COMPANY_AI_*` 环境变量。为兼容原有部署，仍可读取 `UNKNOWN_ISSUE_AI_BASE_URL`、`UNKNOWN_ISSUE_AI_API_KEY`、`UNKNOWN_ISSUE_AI_USERNAME`、`UNKNOWN_ISSUE_AI_MODEL`，以及通用的 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_USERNAME`、`OPENAI_MODEL`。配置值优先级为环境变量、本地 `config/ai.json`、Demo Provider。修改配置后必须停止旧服务并重新运行 `start.bat` 或双击 `AI报告工作台.bat`。
+
+真实公司AI模式默认使用 `https://azure_openai.vocustcorp.com/openai/v1/chat/completions`，默认模型为 `gpt-5.6-luna`，也可将 `COMPANY_AI_MODEL` 设置为 `gpt-5.6-sol` 或 `gpt-5.6-terra`。启动日志会明确显示 `AI Provider: real company AI provider`；未配置API Key时显示 `AI Provider: demo provider`。
 
 如已有自定义 Provider，仍可使用：
 
@@ -115,6 +121,8 @@ $env:UNKNOWN_ISSUE_AI_MODE = "auto"
 ```
 
 未配置API Key时不会报错，默认进入本地Demo模式。若配置文件损坏、模型名称缺失或真实AI服务请求失败，页面仍会显示对应的可理解错误提示。
+
+验证持久化配置时，请先关闭设置过临时环境变量的PowerShell窗口及旧服务，再直接双击 `AI报告工作台.bat`。启动窗口应显示 `AI Provider: real company AI provider (model=...)`；日志只显示模型名称，不显示API Key或UserName。
 
 ## 目录
 

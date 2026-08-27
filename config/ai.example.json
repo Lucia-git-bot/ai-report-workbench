@@ -1,8 +1,9 @@
 {
   "unknown_issue": {
-    "base_url": "https://api.openai.com/v1",
-    "api_key": "replace-with-your-api-key",
-    "model": "replace-with-your-model-name",
+    "base_url": "https://azure_openai.vocustcorp.com/openai/v1",
+    "api_key": "<YOUR_LOCAL_API_KEY>",
+    "username": "<YOUR_COMPANY_USERNAME>",
+    "model": "gpt-5.6-luna",
     "timeout_seconds": 180,
     "candidate_limit": 12,
     "json_mode": true

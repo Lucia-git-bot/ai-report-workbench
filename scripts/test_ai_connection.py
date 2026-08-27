@@ -1,4 +1,4 @@
-"""公司大模型 Responses API 最小连通性测试。
+"""公司大模型 Chat Completions API 最小连通性测试。
 
 本脚本与现有业务 Provider 完全独立，只从环境变量读取配置，不读取或处理业务数据。
 """
@@ -9,11 +9,11 @@ import argparse
 import json
 import os
 import re
+import socket
 import ssl
 import sys
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, replace
+from http.client import HTTPConnection, HTTPSConnection
 from typing import Mapping
 from urllib.parse import urlsplit
 
@@ -80,8 +80,8 @@ class AIConnectionSettings:
     model: str
 
     @property
-    def responses_url(self) -> str:
-        return f"{self.base_url.rstrip('/')}/responses"
+    def chat_completions_url(self) -> str:
+        return f"{self.base_url.rstrip('/')}/chat/completions"
 
 
 def _required_value(environ: Mapping[str, str], name: str) -> str:
@@ -166,25 +166,28 @@ def _extract_output_text(payload: object) -> str:
     if not isinstance(payload, dict):
         return ""
 
-    direct = payload.get("output_text")
-    if isinstance(direct, str) and direct.strip():
-        return direct.strip()
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first_choice = choices[0]
+    if not isinstance(first_choice, dict):
+        return ""
+    message = first_choice.get("message")
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
 
     fragments: list[str] = []
-    output = payload.get("output")
-    if isinstance(output, list):
-        for item in output:
-            if not isinstance(item, dict):
-                continue
-            content = item.get("content")
-            if not isinstance(content, list):
-                continue
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                text = part.get("text")
-                if isinstance(text, str) and text.strip():
-                    fragments.append(text.strip())
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        text = part.get("text")
+        if isinstance(text, str) and text.strip():
+            fragments.append(text.strip())
     return "\n".join(fragments).strip()
 
 
@@ -203,31 +206,36 @@ def _create_system_ssl_context() -> ssl.SSLContext:
     return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
-def _request_payload(settings: AIConnectionSettings) -> dict[str, str]:
-    return {"model": settings.model, "input": PROMPT}
+def _request_payload(settings: AIConnectionSettings) -> dict[str, object]:
+    return {
+        "model": settings.model,
+        "messages": [
+            {
+                "role": "user",
+                "content": PROMPT,
+            }
+        ],
+    }
 
 
-def _build_request(settings: AIConnectionSettings) -> urllib.request.Request:
-    body = json.dumps(
+def _request_body(settings: AIConnectionSettings) -> bytes:
+    return json.dumps(
         _request_payload(settings),
         ensure_ascii=False,
     ).encode("utf-8")
-    request = urllib.request.Request(
-        settings.responses_url,
-        data=body,
-        method="POST",
-    )
-    # Direct assignment keeps the requested custom header spelling in diagnostics
-    # and on the wire. Header names remain case-insensitive per HTTP semantics.
-    request.headers["Authorization"] = f"Bearer {settings.api_key}"
-    request.headers["UserName"] = settings.username
-    request.headers["Content-Type"] = "application/json"
-    request.headers["Accept"] = "application/json"
-    return request
+
+
+def _request_headers(settings: AIConnectionSettings) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {settings.api_key}",
+        "UserName": settings.username,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
 
 
 def _print_request_diagnostics(settings: AIConnectionSettings) -> None:
-    print(f"请求URL：{settings.responses_url}")
+    print(f"请求URL：{settings.chat_completions_url}")
     print("HTTP方法：POST")
     print(f"模型名：{settings.model}")
     print(f"Header名称：{', '.join(REQUEST_HEADER_NAMES)}")
@@ -237,37 +245,60 @@ def _print_request_diagnostics(settings: AIConnectionSettings) -> None:
     )
 
 
-def call_responses_api(settings: AIConnectionSettings) -> tuple[int, str]:
-    request = _build_request(settings)
+def call_chat_completions_api(settings: AIConnectionSettings) -> tuple[int, str]:
     ssl_context = _create_system_ssl_context()
-
-    try:
-        with urllib.request.urlopen(
-            request,
+    parsed_endpoint = urlsplit(settings.chat_completions_url)
+    request_path = parsed_endpoint.path or "/"
+    if parsed_endpoint.query:
+        request_path = f"{request_path}?{parsed_endpoint.query}"
+    connection: HTTPConnection
+    if parsed_endpoint.scheme == "https":
+        connection = HTTPSConnection(
+            parsed_endpoint.hostname,
+            parsed_endpoint.port,
             timeout=TIMEOUT_SECONDS,
             context=ssl_context,
-        ) as response:
-            raw_body = response.read(MAX_RESPONSE_BYTES + 1)
-            status_code = response.status
-    except urllib.error.HTTPError as exc:
-        error_body = exc.read(MAX_RESPONSE_BYTES + 1)
-        detail = _extract_error_message(error_body, settings.api_key)
-        raise HTTPConnectionTestError(
-            status_code=exc.code,
-            message=f"HTTP {exc.code}：{detail}",
-            response_body=_sanitized_response_body(error_body, settings.api_key),
-            trace_headers=_trace_headers(exc.headers, settings.api_key),
-        ) from None
-    except urllib.error.URLError as exc:
-        detail = _redact(str(exc.reason), settings.api_key)
+        )
+    else:
+        connection = HTTPConnection(
+            parsed_endpoint.hostname,
+            parsed_endpoint.port,
+            timeout=TIMEOUT_SECONDS,
+        )
+
+    try:
+        connection.request(
+            "POST",
+            request_path,
+            body=_request_body(settings),
+            headers=_request_headers(settings),
+        )
+        response = connection.getresponse()
+        raw_body = response.read(MAX_RESPONSE_BYTES + 1)
+        status_code = response.status
+        if status_code >= 400:
+            detail = _extract_error_message(raw_body, settings.api_key)
+            raise HTTPConnectionTestError(
+                status_code=status_code,
+                message=f"HTTP {status_code}：{detail}",
+                response_body=_sanitized_response_body(raw_body, settings.api_key),
+                trace_headers=_trace_headers(response.headers, settings.api_key),
+            )
+    except HTTPConnectionTestError:
+        raise
+    except (OSError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+        detail = _redact(str(exc), settings.api_key)
         raise ConnectionTestError(f"网络连接失败：{detail}") from None
-    except TimeoutError:
-        raise ConnectionTestError(
-            f"请求超过 {TIMEOUT_SECONDS} 秒未完成，请检查网络或网关状态。"
-        ) from None
+    finally:
+        connection.close()
 
     if len(raw_body) > MAX_RESPONSE_BYTES:
-        raise ConnectionTestError("接口响应过大，已停止读取。")
+        raise HTTPConnectionTestError(
+            status_code=status_code,
+            message="接口响应过大，已停止读取。",
+            response_body="[response body exceeded size limit]",
+            trace_headers={},
+        )
     try:
         payload = json.loads(raw_body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -285,7 +316,7 @@ def call_responses_api(settings: AIConnectionSettings) -> tuple[int, str]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="公司大模型Responses API最小连通性测试"
+        description="公司大模型Chat Completions API最小连通性测试"
     )
     parser.add_argument(
         "--all-models",
@@ -313,7 +344,7 @@ def main() -> int:
         print(f"\n=== 测试 {index}/{len(test_models)}：{model} ===")
         _print_request_diagnostics(current)
         try:
-            status_code, output_text = call_responses_api(current)
+            status_code, output_text = call_chat_completions_api(current)
         except HTTPConnectionTestError as exc:
             print(f"HTTP状态码：{exc.status_code}")
             if exc.trace_headers:

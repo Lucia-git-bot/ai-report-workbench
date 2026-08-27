@@ -15,6 +15,7 @@ const viewMeta = {
 };
 
 const CHECK_ICON = '<svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg>';
+const UNKNOWN_ANALYSIS_TIMEOUT_MS = 30 * 60 * 1000;
 const state = {
   current: null,
   previous: null,
@@ -686,7 +687,7 @@ async function runUnknownAnalysis() {
   unknownResultPlaceholder.hidden = false;
   unknownResultPlaceholder.classList.add("analyzing");
   document.querySelector("#unknown-empty-title").textContent = "正在分析";
-  document.querySelector("#unknown-empty-copy").textContent = "正在清洗归纳、匹配知识库并生成完整Excel，请稍候…";
+  document.querySelector("#unknown-empty-copy").textContent = "正在清洗归纳、匹配知识库并生成完整Excel；真实AI分析可能需要较长时间，请保持页面打开…";
   document.querySelector("#unknown-result-description").textContent = "正在调用已验证的未知问题处理模块";
 
   const formData = new FormData();
@@ -694,7 +695,7 @@ async function runUnknownAnalysis() {
   formData.append("knowledge_file", unknownState.knowledge);
 
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 300000);
+  const timeoutId = window.setTimeout(() => controller.abort(), UNKNOWN_ANALYSIS_TIMEOUT_MS);
   try {
     const response = await fetch("/api/v1/unknown-issue/analyze", {
       method: "POST",
@@ -711,7 +712,7 @@ async function runUnknownAnalysis() {
     showToast("未知问题分析完成，完整Excel已生成。");
   } catch (error) {
     const message = error.name === "AbortError"
-      ? "分析等待时间过长，请稍后重试。"
+      ? "分析等待超过30分钟，后端可能仍在处理。请先查看启动窗口日志，不要立即重复提交。"
       : (/fetch/i.test(error.message) ? "无法连接本地分析服务，请确认服务正在运行。" : error.message);
     unknownState.analysisId = null;
     unknownState.downloadUrl = null;

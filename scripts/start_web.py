@@ -59,6 +59,26 @@ def check_port() -> bool:
     return True
 
 
+def log_ai_provider_mode() -> None:
+    try:
+        from app.api.unknown_issue import get_ai_provider, _provider_runtime_label
+        from app.services.unknown_issue_ai_provider import AIProviderConfigurationError
+
+        provider, provider_label = get_ai_provider()
+    except AIProviderConfigurationError as exc:
+        print(f"[WARN] AI Provider: configuration error ({exc})", flush=True)
+    except Exception as exc:
+        print(
+            f"[WARN] AI Provider status could not be checked ({type(exc).__name__}).",
+            flush=True,
+        )
+    else:
+        print(
+            f"[INFO] AI Provider: {_provider_runtime_label(provider, provider_label)}",
+            flush=True,
+        )
+
+
 def open_browser_when_ready() -> None:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -90,6 +110,7 @@ def main() -> int:
 
     if not check_project():
         return 3
+    log_ai_provider_mode()
     if not check_port():
         return 4
 

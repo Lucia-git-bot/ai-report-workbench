@@ -7,13 +7,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
-from dataclasses import dataclass, field
+import ssl
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
 from typing import Mapping, Sequence
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 
 from app.services.unknown_issue_processor import (
     AIMatchCandidate,
@@ -32,9 +35,12 @@ from app.services.unknown_issue_processor import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "ai.json"
-DEFAULT_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_BASE_URL = "https://azure_openai.vocustcorp.com/openai/v1"
+DEFAULT_MODEL = "gpt-5.6-luna"
 DEFAULT_TIMEOUT_SECONDS = 180.0
 DEFAULT_CANDIDATE_LIMIT = 12
+MAX_CLASSIFICATION_REPAIR_ATTEMPTS = 2
+logger = logging.getLogger(__name__)
 
 
 class AIProviderConfigurationError(Exception):
@@ -49,6 +55,7 @@ class AIProviderNotConfiguredError(AIProviderConfigurationError):
 class UnknownIssueAISettings:
     base_url: str
     api_key: str = field(repr=False)
+    username: str = field(repr=False)
     model: str
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     candidate_limit: int = DEFAULT_CANDIDATE_LIMIT
@@ -63,7 +70,7 @@ class UnknownIssueAISettings:
 
     @property
     def provider_label(self) -> str:
-        return f"openai-compatible:{self.model}"
+        return f"real-company-ai:{self.model}"
 
 
 def _read_config(path: Path, *, required: bool) -> dict[str, object]:
@@ -140,27 +147,44 @@ def load_unknown_issue_ai_settings(
     file_config = _read_config(path, required=bool(explicit_path))
 
     base_url = _first_nonempty(
+        env.get("COMPANY_AI_BASE_URL"),
         env.get("UNKNOWN_ISSUE_AI_BASE_URL"),
         env.get("OPENAI_BASE_URL"),
         file_config.get("base_url"),
         DEFAULT_BASE_URL,
     )
+    parsed_base_url = urlsplit(base_url)
+    if parsed_base_url.scheme not in {"http", "https"} or not parsed_base_url.netloc:
+        raise AIProviderConfigurationError(
+            "公司AI服务地址必须是以http://或https://开头的有效URL。"
+        )
     api_key = _first_nonempty(
+        env.get("COMPANY_AI_API_KEY"),
         env.get("UNKNOWN_ISSUE_AI_API_KEY"),
         env.get("OPENAI_API_KEY"),
         file_config.get("api_key"),
     )
+    username = _first_nonempty(
+        env.get("COMPANY_AI_USERNAME"),
+        env.get("UNKNOWN_ISSUE_AI_USERNAME"),
+        env.get("OPENAI_USERNAME"),
+        file_config.get("username"),
+    )
     model = _first_nonempty(
+        env.get("COMPANY_AI_MODEL"),
         env.get("UNKNOWN_ISSUE_AI_MODEL"),
         env.get("OPENAI_MODEL"),
         file_config.get("model"),
+        DEFAULT_MODEL,
     )
     if not api_key:
         raise AIProviderNotConfiguredError(
             "AI分析服务未配置，请完成配置后运行。当前未知问题AI分析器尚未配置。"
         )
-    if not model:
-        raise AIProviderConfigurationError("AI模型名称未配置，请完成配置后运行。")
+    if not username:
+        raise AIProviderConfigurationError(
+            "公司AI UserName未配置，请设置COMPANY_AI_USERNAME后重启服务。"
+        )
 
     timeout_seconds = _positive_float(
         _first_nonempty(
@@ -185,6 +209,7 @@ def load_unknown_issue_ai_settings(
     return UnknownIssueAISettings(
         base_url=base_url,
         api_key=api_key,
+        username=username,
         model=model,
         timeout_seconds=timeout_seconds,
         candidate_limit=candidate_limit,
@@ -197,6 +222,7 @@ class OpenAICompatibleChatClient:
 
     def __init__(self, settings: UnknownIssueAISettings) -> None:
         self.settings = settings
+        self.ssl_context = _create_system_ssl_context()
 
     def complete_json(self, *, system_prompt: str, user_payload: object) -> dict:
         body: dict[str, object] = {
@@ -212,33 +238,57 @@ class OpenAICompatibleChatClient:
         if self.settings.json_mode:
             body["response_format"] = {"type": "json_object"}
 
-        request = Request(
-            self.settings.endpoint,
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.settings.api_key}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
-            method="POST",
-        )
+        encoded_body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {self.settings.api_key}",
+            "UserName": self.settings.username,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        parsed_endpoint = urlsplit(self.settings.endpoint)
+        request_path = parsed_endpoint.path or "/"
+        if parsed_endpoint.query:
+            request_path = f"{request_path}?{parsed_endpoint.query}"
+        connection: HTTPConnection
+        if parsed_endpoint.scheme == "https":
+            connection = HTTPSConnection(
+                parsed_endpoint.hostname,
+                parsed_endpoint.port,
+                timeout=self.settings.timeout_seconds,
+                context=self.ssl_context,
+            )
+        else:
+            connection = HTTPConnection(
+                parsed_endpoint.hostname,
+                parsed_endpoint.port,
+                timeout=self.settings.timeout_seconds,
+            )
         try:
-            with urlopen(request, timeout=self.settings.timeout_seconds) as response:
-                response_payload = json.loads(response.read().decode("utf-8"))
-        except HTTPError as exc:
+            connection.request("POST", request_path, body=encoded_body, headers=headers)
+            response = connection.getresponse()
+            status_code = response.status
+            response_body = response.read()
+            if not 200 <= status_code < 300:
+                raise _CompanyAIHTTPError(status_code, response_body)
+            response_payload = json.loads(response_body.decode("utf-8"))
+        except _CompanyAIHTTPError as exc:
             message = "请检查服务地址、API Key和模型名称。"
             try:
-                error_payload = json.loads(exc.read().decode("utf-8"))
+                error_payload = json.loads(exc.response_body.decode("utf-8"))
                 api_message = error_payload.get("error", {}).get("message")
                 if api_message:
-                    message = str(api_message)[:300]
+                    message = _redact_secret(str(api_message), self.settings.api_key)[:300]
             except (UnicodeError, json.JSONDecodeError, AttributeError):
                 pass
-            raise AIProcessingError(f"AI服务请求失败（HTTP {exc.code}）：{message}") from exc
-        except (URLError, TimeoutError, socket.timeout) as exc:
+            raise AIProcessingError(
+                f"AI服务请求失败（HTTP {exc.status_code}）：{message}"
+            ) from exc
+        except (OSError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
             raise AIProcessingError("无法连接AI分析服务，请检查服务地址和网络连接。") from exc
         except (UnicodeError, json.JSONDecodeError) as exc:
             raise AIOutputValidationError("AI服务返回的响应不是有效JSON。") from exc
+        finally:
+            connection.close()
 
         try:
             content = response_payload["choices"][0]["message"]["content"]
@@ -252,6 +302,28 @@ class OpenAICompatibleChatClient:
         if isinstance(content, dict):
             return content
         return _parse_json_object(str(content))
+
+
+class _CompanyAIHTTPError(Exception):
+    def __init__(self, status_code: int, response_body: bytes) -> None:
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+        self.response_body = response_body
+
+
+def _create_system_ssl_context() -> ssl.SSLContext:
+    try:
+        import truststore
+    except ImportError:
+        raise AIProviderConfigurationError(
+            "缺少公司AI连接依赖truststore，请运行："
+            ".\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt"
+        ) from None
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
+def _redact_secret(message: str, api_key: str) -> str:
+    return message.replace(api_key, "***REDACTED***") if api_key else message
 
 
 def _parse_json_object(content: str) -> dict:
@@ -298,6 +370,147 @@ def _required_bool(value: object, label: str) -> bool:
     return value
 
 
+@dataclass(frozen=True)
+class _ClassificationIntegrity:
+    missing_orders: tuple[int, ...]
+    duplicate_orders: tuple[int, ...]
+    unknown_orders: tuple[int, ...]
+
+    @property
+    def is_complete(self) -> bool:
+        return not (self.missing_orders or self.duplicate_orders or self.unknown_orders)
+
+
+def _parse_group_decision(item: object, index: int) -> AIGroupDecision:
+    if not isinstance(item, dict):
+        raise AIOutputValidationError(f"AI返回groups第{index}项必须是对象。")
+    orders = tuple(
+        _required_int(order, f"groups[{index}].source_orders")
+        for order in _required_list(item, "source_orders")
+    )
+    try:
+        disposition = IssueDisposition(item.get("disposition"))
+    except (TypeError, ValueError):
+        raise AIOutputValidationError(
+            f"AI返回groups第{index}项的disposition无效。"
+        ) from None
+    return AIGroupDecision(
+        source_orders=orders,
+        disposition=disposition,
+        standard_question=str(item.get("standard_question", "")),
+        category=str(item.get("category", "")),
+        reason=str(item.get("reason", "")),
+        manual_confirmation_point=str(item.get("manual_confirmation_point", "")),
+    )
+
+
+def _parse_classification_result(payload: dict) -> list[AIGroupDecision]:
+    return [
+        _parse_group_decision(item, index)
+        for index, item in enumerate(_required_list(payload, "groups"), start=1)
+    ]
+
+
+def _classification_integrity(
+    rows: Sequence[SourceUnknownIssue], groups: Sequence[AIGroupDecision]
+) -> _ClassificationIntegrity:
+    expected = {row.source_order for row in rows}
+    counts = Counter(
+        order for group in groups for order in group.source_orders
+    )
+    returned = set(counts)
+    return _ClassificationIntegrity(
+        missing_orders=tuple(sorted(expected - returned)),
+        duplicate_orders=tuple(
+            sorted(order for order, count in counts.items() if count != 1 and order in expected)
+        ),
+        unknown_orders=tuple(sorted(returned - expected)),
+    )
+
+
+def _integrity_error(integrity: _ClassificationIntegrity) -> AIOutputValidationError:
+    details: list[str] = []
+    if integrity.missing_orders:
+        details.append(
+            f"遗漏了{len(integrity.missing_orders)}条原始问题，序号"
+            f"{list(integrity.missing_orders[:10])}"
+        )
+    if integrity.duplicate_orders:
+        details.append(
+            f"原始问题序号{list(integrity.duplicate_orders[:10])}被AI重复分配到多个分组"
+        )
+    if integrity.unknown_orders:
+        details.append(
+            f"引用了不存在的原始问题序号{list(integrity.unknown_orders[:10])}"
+        )
+    return AIOutputValidationError(
+        "AI清洗结果完整性校验失败：" + "；".join(details) + "。"
+    )
+
+
+def _group_summary(index: int, group: AIGroupDecision) -> dict[str, object]:
+    return {
+        "group_index": index,
+        "disposition": group.disposition.value,
+        "standard_question": group.standard_question,
+        "category": group.category,
+    }
+
+
+def _resolved_new_group(item: dict, source_order: int, label: str) -> AIGroupDecision:
+    try:
+        disposition = IssueDisposition(item.get("disposition"))
+    except (TypeError, ValueError):
+        raise AIOutputValidationError(f"{label}返回的disposition无效。") from None
+    standard_question = str(item.get("standard_question", ""))
+    category = str(item.get("category", ""))
+    if disposition is not IssueDisposition.DELETE:
+        if not standard_question.strip():
+            raise AIOutputValidationError(f"{label}创建的新分组缺少标准问法。")
+        if not category.strip():
+            raise AIOutputValidationError(f"{label}创建的新分组缺少类别。")
+    return AIGroupDecision(
+        source_orders=(source_order,),
+        disposition=disposition,
+        standard_question=standard_question,
+        category=category,
+        reason=str(item.get("reason", "")),
+        manual_confirmation_point=str(item.get("manual_confirmation_point", "")),
+    )
+
+
+def _apply_group_assignment(
+    groups: Sequence[AIGroupDecision],
+    *,
+    source_order: int,
+    assignment: dict,
+    allowed_existing_indexes: set[int],
+    label: str,
+) -> list[AIGroupDecision]:
+    action = str(assignment.get("action", "")).strip().casefold()
+    selected_index: int | None = None
+    new_group: AIGroupDecision | None = None
+    if action == "existing":
+        selected_index = _required_int(assignment.get("group_index"), f"{label}.group_index")
+        if selected_index not in allowed_existing_indexes:
+            raise AIOutputValidationError(f"{label}选择了不允许的候选分组{selected_index}。")
+    elif action == "new":
+        new_group = _resolved_new_group(assignment, source_order, label)
+    else:
+        raise AIOutputValidationError(f"{label}的action必须是existing或new。")
+
+    updated: list[AIGroupDecision] = []
+    for index, group in enumerate(groups, start=1):
+        orders = [order for order in group.source_orders if order != source_order]
+        if index == selected_index:
+            orders.append(source_order)
+        if orders:
+            updated.append(replace(group, source_orders=tuple(sorted(set(orders)))))
+    if new_group is not None:
+        updated.append(new_group)
+    return updated
+
+
 class OpenAIUnknownIssueAIProvider:
     """基于 OpenAI 兼容 Chat Completions 的真实语义 Provider。"""
 
@@ -341,33 +554,209 @@ class OpenAIUnknownIssueAIProvider:
             ],
         }
         result = self.client.complete_json(system_prompt=system_prompt, user_payload=payload)
-        decisions: list[AIGroupDecision] = []
-        for index, item in enumerate(_required_list(result, "groups"), start=1):
-            if not isinstance(item, dict):
-                raise AIOutputValidationError(f"AI返回groups第{index}项必须是对象。")
-            orders = tuple(
-                _required_int(order, f"groups[{index}].source_orders")
-                for order in _required_list(item, "source_orders")
+        decisions = _parse_classification_result(result)
+        rows_by_order = {row.source_order: row for row in rows}
+
+        for attempt in range(1, MAX_CLASSIFICATION_REPAIR_ATTEMPTS + 1):
+            integrity = _classification_integrity(rows, decisions)
+            if integrity.is_complete:
+                return AIClassificationResult(groups=tuple(decisions))
+            self._log_integrity_diagnostics(
+                rows_by_order, decisions, integrity, attempt=attempt
             )
+            if integrity.unknown_orders:
+                break
             try:
-                disposition = IssueDisposition(item.get("disposition"))
-            except ValueError:
-                raise AIOutputValidationError(
-                    f"AI返回groups第{index}项的disposition无效。"
-                ) from None
-            decisions.append(
-                AIGroupDecision(
-                    source_orders=orders,
-                    disposition=disposition,
-                    standard_question=str(item.get("standard_question", "")),
-                    category=str(item.get("category", "")),
-                    reason=str(item.get("reason", "")),
-                    manual_confirmation_point=str(
-                        item.get("manual_confirmation_point", "")
-                    ),
+                for source_order in integrity.duplicate_orders:
+                    decisions = self._resolve_duplicate_source(
+                        rows_by_order[source_order], decisions, attempt=attempt
+                    )
+                remaining = _classification_integrity(rows, decisions)
+                if remaining.missing_orders:
+                    decisions = self._resolve_missing_sources(
+                        [rows_by_order[order] for order in remaining.missing_orders],
+                        decisions,
+                        attempt=attempt,
+                    )
+            except AIOutputValidationError as exc:
+                logger.warning(
+                    "AI classification integrity repair attempt %s/%s failed: %s",
+                    attempt,
+                    MAX_CLASSIFICATION_REPAIR_ATTEMPTS,
+                    exc,
                 )
+                continue
+
+            repaired = _classification_integrity(rows, decisions)
+            if repaired.is_complete:
+                logger.info(
+                    "AI classification integrity repaired on attempt %s/%s",
+                    attempt,
+                    MAX_CLASSIFICATION_REPAIR_ATTEMPTS,
+                )
+                return AIClassificationResult(groups=tuple(decisions))
+
+        raise _integrity_error(_classification_integrity(rows, decisions))
+
+    def _log_integrity_diagnostics(
+        self,
+        rows_by_order: Mapping[int, SourceUnknownIssue],
+        groups: Sequence[AIGroupDecision],
+        integrity: _ClassificationIntegrity,
+        *,
+        attempt: int,
+    ) -> None:
+        logger.warning(
+            "AI classification integrity conflict attempt=%s/%s missing=%s duplicate=%s unknown=%s",
+            attempt,
+            MAX_CLASSIFICATION_REPAIR_ATTEMPTS,
+            list(integrity.missing_orders),
+            list(integrity.duplicate_orders),
+            list(integrity.unknown_orders),
+        )
+        for source_order in integrity.duplicate_orders:
+            row = rows_by_order[source_order]
+            candidate_groups = [
+                _group_summary(index, group)
+                for index, group in enumerate(groups, start=1)
+                if source_order in group.source_orders
+            ]
+            logger.warning(
+                "AI duplicate source_order=%s question=%s candidate_groups=%s",
+                source_order,
+                row.question,
+                json.dumps(candidate_groups, ensure_ascii=False),
             )
-        return AIClassificationResult(groups=tuple(decisions))
+        for source_order in integrity.missing_orders:
+            row = rows_by_order[source_order]
+            logger.warning(
+                "AI missing source_order=%s question=%s",
+                source_order,
+                row.question,
+            )
+
+    def _resolve_duplicate_source(
+        self,
+        row: SourceUnknownIssue,
+        groups: Sequence[AIGroupDecision],
+        *,
+        attempt: int,
+    ) -> list[AIGroupDecision]:
+        candidate_groups = [
+            _group_summary(index, group)
+            for index, group in enumerate(groups, start=1)
+            if row.source_order in group.source_orders
+        ]
+        allowed_indexes = {int(item["group_index"]) for item in candidate_groups}
+        system_prompt = """你是医院未知问题分组冲突裁决助手。一个原始问题被重复放入多个分组。你必须且只能为它选择一个最合适的候选分组；如果所有候选都不合适，可以创建一个独立分组。禁止同时选择多个分组，禁止修改source_order，禁止返回其他source_order，只输出JSON对象。
+
+选择已有分组：
+{"source_order":427,"action":"existing","group_index":1}
+
+单独成组：
+{"source_order":427,"action":"new","disposition":"需人工确认","standard_question":"...","category":"...","reason":"...","manual_confirmation_point":"..."}
+
+disposition只能是：高频疑似新增问题、需人工确认、低价值问题、直接删除。非直接删除分组必须提供标准问法和类别。"""
+        payload = {
+            "task": "解决重复分组冲突",
+            "repair_attempt": attempt,
+            "source": {
+                "source_order": row.source_order,
+                "question": row.question,
+                "inquiry_count": str(row.inquiry_count),
+            },
+            "candidate_groups": candidate_groups,
+        }
+        result = self.client.complete_json(system_prompt=system_prompt, user_payload=payload)
+        returned_order = _required_int(result.get("source_order"), "conflict.source_order")
+        if returned_order != row.source_order:
+            raise AIOutputValidationError(
+                f"重复冲突裁决返回了错误的原始问题序号{returned_order}。"
+            )
+        updated = _apply_group_assignment(
+            groups,
+            source_order=row.source_order,
+            assignment=result,
+            allowed_existing_indexes=allowed_indexes,
+            label="重复冲突裁决",
+        )
+        logger.info(
+            "AI duplicate resolved source_order=%s action=%s group_index=%s",
+            row.source_order,
+            result.get("action"),
+            result.get("group_index"),
+        )
+        return updated
+
+    def _resolve_missing_sources(
+        self,
+        rows: Sequence[SourceUnknownIssue],
+        groups: Sequence[AIGroupDecision],
+        *,
+        attempt: int,
+    ) -> list[AIGroupDecision]:
+        system_prompt = """你是医院未知问题漏项修复助手。输入中的原始问题尚未被分配。每个source_order必须且只能返回一次：可以选择一个已有分组，或创建一个独立分组。禁止遗漏、重复、创造或修改source_order，只输出JSON对象。
+
+返回结构：
+{"assignments":[{"source_order":178,"action":"existing","group_index":1},{"source_order":179,"action":"new","disposition":"需人工确认","standard_question":"...","category":"...","reason":"...","manual_confirmation_point":"..."}]}
+
+action只能是existing或new。disposition只能是：高频疑似新增问题、需人工确认、低价值问题、直接删除。非直接删除分组必须提供标准问法和类别。"""
+        payload = {
+            "task": "补全遗漏的原始问题分组",
+            "repair_attempt": attempt,
+            "missing_sources": [
+                {
+                    "source_order": row.source_order,
+                    "question": row.question,
+                    "inquiry_count": str(row.inquiry_count),
+                }
+                for row in rows
+            ],
+            "existing_groups": [
+                _group_summary(index, group)
+                for index, group in enumerate(groups, start=1)
+            ],
+        }
+        result = self.client.complete_json(system_prompt=system_prompt, user_payload=payload)
+        assignments = _required_list(result, "assignments")
+        expected = {row.source_order for row in rows}
+        parsed: dict[int, dict] = {}
+        for index, assignment in enumerate(assignments, start=1):
+            if not isinstance(assignment, dict):
+                raise AIOutputValidationError(f"漏项修复assignments第{index}项必须是对象。")
+            source_order = _required_int(
+                assignment.get("source_order"), f"assignments[{index}].source_order"
+            )
+            if source_order not in expected:
+                raise AIOutputValidationError(
+                    f"漏项修复返回了未请求的原始问题序号{source_order}。"
+                )
+            if source_order in parsed:
+                raise AIOutputValidationError(
+                    f"漏项修复重复返回原始问题序号{source_order}。"
+                )
+            parsed[source_order] = assignment
+        missing_assignments = sorted(expected - set(parsed))
+        if missing_assignments:
+            raise AIOutputValidationError(
+                f"漏项修复仍遗漏原始问题序号{missing_assignments}。"
+            )
+
+        updated = list(groups)
+        existing_indexes = set(range(1, len(groups) + 1))
+        for row in rows:
+            updated = _apply_group_assignment(
+                updated,
+                source_order=row.source_order,
+                assignment=parsed[row.source_order],
+                allowed_existing_indexes=existing_indexes,
+                label="漏项修复",
+            )
+        logger.info(
+            "AI missing sources resolved source_orders=%s",
+            [row.source_order for row in rows],
+        )
+        return updated
 
     def _select_knowledge_candidates(
         self,

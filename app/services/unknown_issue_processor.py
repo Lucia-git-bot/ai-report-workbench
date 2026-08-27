@@ -485,6 +485,37 @@ def build_classification_output(
     """校验 AI 分组，并由 Python 计算频次、条数、排序和 Top20。"""
 
     rows_by_order = {row.source_order: row for row in rows}
+    expected_orders = set(rows_by_order)
+    returned_counts: dict[int, int] = {}
+    for decision in ai_result.groups:
+        for order in decision.source_orders:
+            returned_counts[order] = returned_counts.get(order, 0) + 1
+    returned_orders = set(returned_counts)
+    missing_orders = sorted(expected_orders - returned_orders)
+    duplicate_orders = sorted(
+        order
+        for order, count in returned_counts.items()
+        if count != 1 and order in expected_orders
+    )
+    unknown_orders = sorted(returned_orders - expected_orders)
+    if missing_orders or duplicate_orders or unknown_orders:
+        details: list[str] = []
+        if missing_orders:
+            details.append(
+                f"遗漏了{len(missing_orders)}条原始问题，序号示例：{missing_orders[:10]}"
+            )
+        if duplicate_orders:
+            details.append(
+                f"原始问题序号{duplicate_orders[:10]}被AI重复分配到多个分组"
+            )
+        if unknown_orders:
+            details.append(
+                f"引用了不存在的原始问题序号：{unknown_orders[:10]}"
+            )
+        raise AIOutputValidationError(
+            "AI清洗结果完整性校验失败：" + "；".join(details) + "。"
+        )
+
     assigned: set[int] = set()
     grouped: list[GroupedIssue] = []
     for decision_index, decision in enumerate(ai_result.groups, start=1):
@@ -534,14 +565,6 @@ def build_classification_output(
                 original_question_count=len(source_rows),
                 first_seen_order=first_seen_order,
             )
-        )
-
-    missing_orders = sorted(set(rows_by_order) - assigned)
-    if missing_orders:
-        preview = missing_orders[:10]
-        suffix = "……" if len(missing_orders) > len(preview) else ""
-        raise AIOutputValidationError(
-            f"AI清洗结果遗漏了{len(missing_orders)}条原始问题，序号示例：{preview}{suffix}。"
         )
 
     all_groups = tuple(sorted(grouped, key=lambda item: item.first_seen_order))

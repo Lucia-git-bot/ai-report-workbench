@@ -240,6 +240,18 @@ class ClassificationTests(unittest.TestCase):
         with self.assertRaisesRegex(AIOutputValidationError, "重复分配"):
             build_classification_output(rows, duplicate)
 
+        combined = AIClassificationResult(
+            groups=(
+                AIGroupDecision((0, 0, 999), IssueDisposition.DELETE),
+            )
+        )
+        with self.assertRaises(AIOutputValidationError) as captured:
+            build_classification_output(rows, combined)
+        message = str(captured.exception)
+        self.assertIn("遗漏了1条", message)
+        self.assertIn("重复分配", message)
+        self.assertIn("不存在的原始问题序号", message)
+
 
 class MatchScoringTests(unittest.TestCase):
     def setUp(self) -> None:
