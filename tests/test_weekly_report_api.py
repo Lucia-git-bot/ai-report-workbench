@@ -5,9 +5,11 @@ import json
 import re
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from app.main import app
+from app.services.weekly_report_pipeline import AIReadDataGenerationError
 
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -22,6 +24,26 @@ KNOWLEDGE_BASE_FILE = Path(
 )
 HISTORICAL_FILES_AVAILABLE = all(
     path.is_file() for path in (MAIN_DATA_FILE, HOT_INTENT_FILE, KNOWLEDGE_BASE_FILE)
+)
+RAW_CURRENT_ROOT = Path(r"D:\B月报&周报\同仁医院\2026.08.24-08.30")
+RAW_CALL_DETAIL_FILE = RAW_CURRENT_ROOT / "通话详单20260831110756_1.xlsx"
+RAW_SERVICE_AI_FILE = RAW_CURRENT_ROOT / "20260831110959260同仁医院.xlsx"
+RAW_AI_STATISTICS_FILE = RAW_CURRENT_ROOT / "export-knowledge (50).xlsx"
+RAW_PREVIOUS_AI_READ_FILE = Path(
+    r"D:\B月报&周报\同仁医院\2026.08.17-08.23\html\AI读取数据表（08.17-08.23）.xlsx"
+)
+RAW_HOT_INTENT_FILE = RAW_CURRENT_ROOT / "html" / "同仁医院本期热门意图--新 (4).xlsx"
+RAW_KNOWLEDGE_BASE_FILE = RAW_CURRENT_ROOT / "html" / "同仁医院AI知识库全集.xlsx"
+RAW_HISTORICAL_FILES_AVAILABLE = all(
+    path.is_file()
+    for path in (
+        RAW_CALL_DETAIL_FILE,
+        RAW_SERVICE_AI_FILE,
+        RAW_AI_STATISTICS_FILE,
+        RAW_PREVIOUS_AI_READ_FILE,
+        RAW_HOT_INTENT_FILE,
+        RAW_KNOWLEDGE_BASE_FILE,
+    )
 )
 
 
@@ -120,6 +142,48 @@ class WeeklyReportApiValidationTests(unittest.TestCase):
         self.assertEqual(payload["detail"]["code"], "INVALID_INPUT")
         self.assertIn("AI读取数据表Excel", payload["detail"]["message"])
 
+    def test_missing_raw_file_returns_clear_error(self) -> None:
+        body, content_type = multipart_body({})
+        status_code, _, response_body = request(
+            "POST",
+            "/api/v1/weekly-report/generate-from-raw",
+            body=body,
+            content_type=content_type,
+        )
+        self.assertEqual(status_code, 400)
+        payload = json.loads(response_body)
+        self.assertEqual(payload["detail"]["code"], "INVALID_INPUT")
+        self.assertIn("本期通话详单Excel", payload["detail"]["message"])
+
+    def test_raw_pipeline_stage_error_is_returned_without_stack_trace(self) -> None:
+        files = {
+            "call_detail_file": ("call.xlsx", b"xlsx"),
+            "service_ai_file": ("service.xlsx", b"xlsx"),
+            "ai_statistics_file": ("ai.xlsx", b"xlsx"),
+            "previous_ai_read_file": ("previous.xlsx", b"xlsx"),
+            "hot_intent_file": ("intent.xlsx", b"xlsx"),
+            "knowledge_base_file": ("knowledge.xlsx", b"xlsx"),
+        }
+        body, content_type = multipart_body(files)
+        with patch(
+            "app.api.weekly_report.generate_weekly_report_from_raw",
+            side_effect=AIReadDataGenerationError("当前版本尚未配置跨月通话明细滚动规则。"),
+        ):
+            status_code, _, response_body = request(
+                "POST",
+                "/api/v1/weekly-report/generate-from-raw",
+                body=body,
+                content_type=content_type,
+            )
+        self.assertEqual(status_code, 400)
+        payload = json.loads(response_body)
+        self.assertEqual(payload["detail"]["code"], "RAW_PIPELINE_FAILED")
+        self.assertEqual(
+            payload["detail"]["message"],
+            "AI读取数据生成失败：当前版本尚未配置跨月通话明细滚动规则。",
+        )
+        self.assertNotIn("Traceback", response_body.decode("utf-8"))
+
     def test_unknown_report_id_returns_clear_error(self) -> None:
         status_code, _, response_body = request(
             "GET", "/api/v1/weekly-report/download/not-found"
@@ -202,6 +266,101 @@ class WeeklyReportHistoricalWebFlowTests(unittest.TestCase):
         self.assertEqual(data["intent"]["newQuestions"], ["网页新增问题一", "网页新增问题二"])
         self.assertNotIn("{{", html)
         self.assertNotIn("【在这里填写】", html)
+
+
+@unittest.skipUnless(RAW_HISTORICAL_FILES_AVAILABLE, "08.24-08.30原始周报测试文件不可用")
+class WeeklyReportRawHistoricalWebFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        body, content_type = multipart_body(
+            {
+                "call_detail_file": (
+                    RAW_CALL_DETAIL_FILE.name,
+                    RAW_CALL_DETAIL_FILE.read_bytes(),
+                ),
+                "service_ai_file": (
+                    RAW_SERVICE_AI_FILE.name,
+                    RAW_SERVICE_AI_FILE.read_bytes(),
+                ),
+                "ai_statistics_file": (
+                    RAW_AI_STATISTICS_FILE.name,
+                    RAW_AI_STATISTICS_FILE.read_bytes(),
+                ),
+                "previous_ai_read_file": (
+                    RAW_PREVIOUS_AI_READ_FILE.name,
+                    RAW_PREVIOUS_AI_READ_FILE.read_bytes(),
+                ),
+                "hot_intent_file": (
+                    RAW_HOT_INTENT_FILE.name,
+                    RAW_HOT_INTENT_FILE.read_bytes(),
+                ),
+                "knowledge_base_file": (
+                    RAW_KNOWLEDGE_BASE_FILE.name,
+                    RAW_KNOWLEDGE_BASE_FILE.read_bytes(),
+                ),
+            }
+        )
+        cls.status_code, _, response_body = request(
+            "POST",
+            "/api/v1/weekly-report/generate-from-raw",
+            body=body,
+            content_type=content_type,
+        )
+        cls.payload = json.loads(response_body)
+
+    def test_raw_upload_generates_report(self) -> None:
+        self.assertEqual(self.status_code, 200)
+        self.assertEqual(self.payload["status"], "completed")
+        self.assertEqual(self.payload["source_mode"], "raw-data")
+        self.assertEqual(
+            self.payload["report_period"],
+            {
+                "start_date": "2026-08-24",
+                "end_date": "2026-08-30",
+                "display_text": "2026.8.24—2026.8.30",
+            },
+        )
+
+    def test_raw_generated_html_contains_verified_business_results(self) -> None:
+        status_code, _, html_bytes = request("GET", self.payload["open_url"])
+        self.assertEqual(status_code, 200)
+        html = html_bytes.decode("utf-8")
+        match = re.search(
+            r'<script id="report-data" type="application/json">\s*(.*?)\s*</script>',
+            html,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        data = json.loads(match.group(1))
+        self.assertEqual(data["meta"]["customerName"], "同仁医院")
+        self.assertEqual(data["meta"]["currentWeekLabel"], "08.24-08.30")
+        self.assertEqual(
+            sum(row["switchboard"] + row["service400"] for row in data["overview"]["daily"]),
+            8260,
+        )
+        self.assertEqual(sum(row["within20s"] for row in data["serviceManual"]["daily"]), 1730)
+        self.assertAlmostEqual(
+            sum(row["within20s"] for row in data["serviceManual"]["daily"])
+            / sum(row["total"] for row in data["serviceManual"]["daily"]),
+            1730 / 2654,
+            places=9,
+        )
+        self.assertEqual(sum(row["sessions"] for row in data["aiService"]["daily"]), 1902)
+        self.assertEqual(sum(row["resolved"] for row in data["aiService"]["daily"]), 1431)
+        self.assertAlmostEqual(1431 / 1902, 0.752365930599, places=9)
+        self.assertAlmostEqual(data["serviceManual"]["previous20sRate"], 59.45246022937481)
+        self.assertAlmostEqual(data["aiService"]["previousResolutionRate"], 75.4816955684008)
+        self.assertEqual(len(data["aiService"]["monthly"]), 16)
+
+    def test_raw_open_and_download_return_same_html(self) -> None:
+        open_status, _, open_body = request("GET", self.payload["open_url"])
+        download_status, download_headers, download_body = request(
+            "GET", self.payload["download_url"]
+        )
+        self.assertEqual(open_status, 200)
+        self.assertEqual(download_status, 200)
+        self.assertIn("attachment", download_headers["content-disposition"])
+        self.assertEqual(open_body, download_body)
 
 
 if __name__ == "__main__":

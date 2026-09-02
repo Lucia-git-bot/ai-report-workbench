@@ -18,6 +18,10 @@ from app.services.report_html_generator import (
     ReportHtmlGenerationError,
     generate_report_html,
 )
+from app.services.weekly_report_pipeline import (
+    WeeklyReportPipelineError,
+    generate_weekly_report_from_raw,
+)
 
 
 router = APIRouter(prefix="/weekly-report", tags=["weekly-report"])
@@ -117,6 +121,28 @@ def _build_weekly_report(
     return build_result, html_result
 
 
+def _build_weekly_report_from_raw(
+    call_detail_path: Path,
+    service_ai_path: Path,
+    ai_statistics_path: Path,
+    previous_ai_read_path: Path,
+    hot_intent_path: Path,
+    knowledge_base_path: Path,
+    new_questions: str | None,
+    output_path: Path,
+):
+    return generate_weekly_report_from_raw(
+        call_detail_excel=call_detail_path,
+        service_ai_excel=service_ai_path,
+        ai_statistics_excel=ai_statistics_path,
+        previous_ai_read_excel=previous_ai_read_path,
+        hot_intent_excel=hot_intent_path,
+        knowledge_base_excel=knowledge_base_path,
+        output_html=output_path,
+        new_questions=new_questions,
+    )
+
+
 @router.post("/generate")
 async def generate(
     call_ai_file: Annotated[
@@ -204,6 +230,121 @@ async def generate(
         raise
     except Exception:
         logger.exception("周报生成发生未预期异常")
+        raise _request_error(
+            "INTERNAL_ERROR",
+            "周报生成过程中出现异常，请检查文件后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+    finally:
+        for upload in uploads:
+            if upload is not None:
+                await upload.close()
+        if job_directory is not None and not completed:
+            shutil.rmtree(job_directory, ignore_errors=True)
+
+
+@router.post("/generate-from-raw")
+async def generate_from_raw(
+    call_detail_file: Annotated[
+        UploadFile | None, File(description="本期通话详单 Excel")
+    ] = None,
+    service_ai_file: Annotated[
+        UploadFile | None, File(description="本期极联云+AI数据 Excel")
+    ] = None,
+    ai_statistics_file: Annotated[
+        UploadFile | None, File(description="本期AI统计详情 Excel")
+    ] = None,
+    previous_ai_read_file: Annotated[
+        UploadFile | None, File(description="上期AI读取数据表 Excel")
+    ] = None,
+    hot_intent_file: Annotated[
+        UploadFile | None, File(description="本期热门意图 Excel")
+    ] = None,
+    knowledge_base_file: Annotated[
+        UploadFile | None, File(description="AI知识库全集 Excel")
+    ] = None,
+    new_questions: Annotated[
+        str | None, Form(description="可选：本期新增问题，每行一条")
+    ] = None,
+) -> dict[str, object]:
+    """从本期原始数据一次生成HTML周报；旧的 /generate 入口继续保留。"""
+
+    job_directory: Path | None = None
+    completed = False
+    uploads = (
+        call_detail_file,
+        service_ai_file,
+        ai_statistics_file,
+        previous_ai_read_file,
+        hot_intent_file,
+        knowledge_base_file,
+    )
+    try:
+        _cleanup_results()
+        validated_uploads = (
+            (_validate_upload(call_detail_file, "本期通话详单Excel"), "call-detail", "本期通话详单Excel"),
+            (_validate_upload(service_ai_file, "本期极联云+AI数据Excel"), "service-ai", "本期极联云+AI数据Excel"),
+            (_validate_upload(ai_statistics_file, "本期AI统计详情Excel"), "ai-statistics", "本期AI统计详情Excel"),
+            (_validate_upload(previous_ai_read_file, "上期AI读取数据表Excel"), "previous-ai-read", "上期AI读取数据表Excel"),
+            (_validate_upload(hot_intent_file, "本期热门意图Excel"), "hot-intent", "本期热门意图Excel"),
+            (_validate_upload(knowledge_base_file, "AI知识库全集Excel"), "knowledge-base", "AI知识库全集Excel"),
+        )
+        if new_questions is not None and len(new_questions) > MAX_NEW_QUESTIONS_CHARS:
+            raise UploadRequestError("本期新增问题文本过长，请控制在50000个字符以内。")
+
+        report_id = uuid4().hex
+        job_directory = _TEMP_ROOT / report_id
+        job_directory.mkdir(parents=True, exist_ok=False)
+        saved_paths: list[Path] = []
+        for upload, directory_name, label in validated_uploads:
+            destination = job_directory / directory_name / _safe_upload_name(
+                upload.filename or f"{directory_name}.xlsx", f"{directory_name}.xlsx"
+            )
+            await _save_upload(upload, destination, label)
+            saved_paths.append(destination)
+
+        output_path = job_directory / OUTPUT_FILENAME
+        pipeline_result = await run_in_threadpool(
+            _build_weekly_report_from_raw,
+            *saved_paths,
+            new_questions,
+            output_path,
+        )
+
+        for source_path in saved_paths:
+            source_path.unlink(missing_ok=True)
+            source_path.parent.rmdir()
+
+        _RESULT_FILES[report_id] = output_path
+        completed = True
+        period = pipeline_result.report_data["basicInfo"]["reportPeriod"]
+        return {
+            "status": "completed",
+            "message": "周报生成完成",
+            "report_id": report_id,
+            "file_name": OUTPUT_FILENAME,
+            "open_url": f"/api/v1/weekly-report/open/{report_id}",
+            "download_url": f"/api/v1/weekly-report/download/{report_id}",
+            "report_period": {
+                "start_date": period["startDate"],
+                "end_date": period["endDate"],
+                "display_text": period["displayText"],
+            },
+            "validation_checks": (
+                pipeline_result.ai_read_validation["summary"]["passed"]
+                + len(pipeline_result.report_data_checks)
+                + len(pipeline_result.html_checks)
+            ),
+            "source_mode": "raw-data",
+        }
+    except UploadRequestError as exc:
+        raise _request_error("INVALID_INPUT", str(exc)) from None
+    except WeeklyReportPipelineError as exc:
+        raise _request_error("RAW_PIPELINE_FAILED", str(exc)) from None
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("原始数据周报生成发生未预期异常")
         raise _request_error(
             "INTERNAL_ERROR",
             "周报生成过程中出现异常，请检查文件后重试。",

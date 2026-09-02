@@ -18,10 +18,13 @@ class WeeklyReportFrontendTests(unittest.TestCase):
         self.assertIn('id="view-weekly-report"', page)
         self.assertNotIn('id="view-coming-soon"', page)
 
-    def test_page_has_three_uploads_optional_questions_and_result_actions(self) -> None:
+    def test_page_has_six_uploads_optional_questions_and_result_actions(self) -> None:
         page = INDEX_HTML.read_text(encoding="utf-8")
         for marker in (
-            'id="report-call-ai-file"',
+            'id="report-call-detail-file"',
+            'id="report-service-ai-file"',
+            'id="report-ai-statistics-file"',
+            'id="report-previous-ai-read-file"',
             'id="report-hot-intent-file"',
             'id="report-knowledge-base-file"',
             'id="report-new-questions"',
@@ -33,21 +36,29 @@ class WeeklyReportFrontendTests(unittest.TestCase):
         ):
             self.assertIn(marker, page)
 
-    def test_script_calls_weekly_report_api_with_existing_pipeline_inputs(self) -> None:
+    def test_script_calls_raw_weekly_report_api_with_pipeline_inputs(self) -> None:
         script = APP_JS.read_text(encoding="utf-8")
-        self.assertIn('formData.append("call_ai_file", reportState.callAi)', script)
+        self.assertIn('formData.append("call_detail_file", reportState.callDetail)', script)
+        self.assertIn('formData.append("service_ai_file", reportState.serviceAi)', script)
+        self.assertIn('formData.append("ai_statistics_file", reportState.aiStatistics)', script)
+        self.assertIn('formData.append("previous_ai_read_file", reportState.previousAiRead)', script)
         self.assertIn('formData.append("hot_intent_file", reportState.hotIntent)', script)
         self.assertIn('formData.append("knowledge_base_file", reportState.knowledgeBase)', script)
         self.assertIn('formData.append("new_questions", reportNewQuestions.value)', script)
-        self.assertIn('fetch("/api/v1/weekly-report/generate"', script)
+        self.assertIn('fetch("/api/v1/weekly-report/generate-from-raw"', script)
         self.assertIn("payload.open_url", script)
         self.assertIn("payload.download_url", script)
         self.assertIn("if (opened) opened.opener = null", script)
 
-    def test_readiness_requires_all_three_excel_files(self) -> None:
+    def test_readiness_requires_all_six_excel_files(self) -> None:
         script = APP_JS.read_text(encoding="utf-8")
-        self.assertIn("const allReady = selectedCount === 3", script)
+        self.assertIn("const allReady = selectedCount === REPORT_REQUIRED_FILES.length", script)
         self.assertIn("reportGenerateButton.disabled = !allReady || reportState.isGenerating", script)
+
+    def test_page_exposes_all_generation_stage_messages(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        for message in ("文件已准备", "原始数据处理中", "周报数据生成中", "HTML周报生成中", "周报生成失败"):
+            self.assertIn(message, script)
 
 
 if __name__ == "__main__":

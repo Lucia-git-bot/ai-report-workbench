@@ -365,10 +365,10 @@
                 <b id="report-process-title">生成流程</b>
                 <small>业务数据只来自上传Excel和本期新增问题</small>
               </div>
-              <div class="unknown-process-flow" aria-label="上传三份Excel，解析并校验report-data，注入固定HTML模板，生成周报">
-                <span>上传三份Excel</span><i aria-hidden="true">→</i>
-                <span>解析并校验 report-data</span><i aria-hidden="true">→</i>
-                <span>注入固定HTML模板</span><i aria-hidden="true">→</i>
+              <div class="unknown-process-flow" aria-label="上传原始数据，自动生成标准数据，构建周报数据，生成HTML周报">
+                <span>上传原始数据</span><i aria-hidden="true">→</i>
+                <span>生成标准AI读取数据</span><i aria-hidden="true">→</i>
+                <span>构建周报数据</span><i aria-hidden="true">→</i>
                 <span>打开或下载周报</span>
               </div>
             </section>
@@ -376,17 +376,44 @@
             <div class="workspace-grid report-workspace-grid">
               <section class="panel upload-panel">
                 <div class="panel-header">
-                  <div><span class="step-number">01</span><div><h3>上传周报数据</h3><p>选择三份已确认格式的 .xlsx 文件</p></div></div>
+                  <div><span class="step-number">01</span><div><h3>上传周报数据</h3><p>选择六份必需的 .xlsx 文件</p></div></div>
                   <span class="privacy-note"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.3 7 10 4.1-1.7 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>本地处理</span>
                 </div>
 
                 <div class="report-upload-columns">
                   <div class="upload-block">
-                    <div class="upload-label"><span class="period-dot current"></span><div><b>AI读取数据表</b><small>通话、满意度及AI指标</small></div><em>必需</em></div>
-                    <div class="report-dropzone" data-report-dropzone="callAi" tabindex="0" role="button" aria-label="选择 AI读取数据表 Excel">
-                      <input type="file" id="report-call-ai-file" accept=".xlsx" hidden />
-                      <div class="drop-empty"><span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span><b>点击选择文件</b><p>AI读取数据表.xlsx</p><small>不超过 50 MB</small></div>
-                      <div class="file-selected" hidden><span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span><div><b class="file-name"></b><small class="file-size"></small></div><button class="remove-file" type="button" aria-label="移除AI读取数据表"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+                    <div class="upload-label"><span class="period-dot current"></span><div><b>本期通话详单</b><small>计算本期通话量、接通率和等待时长</small></div><em>必需</em></div>
+                    <div class="report-dropzone" data-report-dropzone="callDetail" tabindex="0" role="button" aria-label="选择本期通话详单 Excel">
+                      <input type="file" id="report-call-detail-file" accept=".xlsx" hidden />
+                      <div class="drop-empty"><span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span><b>点击选择文件</b><p>本期通话详单</p><small>.xlsx，不超过 50 MB</small></div>
+                      <div class="file-selected" hidden><span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span><div><b class="file-name"></b><small class="file-size"></small></div><button class="remove-file" type="button" aria-label="移除本期通话详单"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+                    </div>
+                  </div>
+
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot current"></span><div><b>本期极联云+AI数据</b><small>提供平台通话、满意度等汇总指标</small></div><em>必需</em></div>
+                    <div class="report-dropzone" data-report-dropzone="serviceAi" tabindex="0" role="button" aria-label="选择本期极联云加AI数据 Excel">
+                      <input type="file" id="report-service-ai-file" accept=".xlsx" hidden />
+                      <div class="drop-empty"><span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span><b>点击选择文件</b><p>本期极联云+AI数据</p><small>.xlsx，不超过 50 MB</small></div>
+                      <div class="file-selected" hidden><span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span><div><b class="file-name"></b><small class="file-size"></small></div><button class="remove-file" type="button" aria-label="移除本期极联云加AI数据"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+                    </div>
+                  </div>
+
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot current"></span><div><b>本期AI统计详情</b><small>提供AI接入与全自动解决指标</small></div><em>必需</em></div>
+                    <div class="report-dropzone" data-report-dropzone="aiStatistics" tabindex="0" role="button" aria-label="选择本期AI统计详情 Excel">
+                      <input type="file" id="report-ai-statistics-file" accept=".xlsx" hidden />
+                      <div class="drop-empty"><span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span><b>点击选择文件</b><p>本期AI统计详情</p><small>.xlsx，不超过 50 MB</small></div>
+                      <div class="file-selected" hidden><span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span><div><b class="file-name"></b><small class="file-size"></small></div><button class="remove-file" type="button" aria-label="移除本期AI统计详情"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+                    </div>
+                  </div>
+
+                  <div class="upload-block">
+                    <div class="upload-label"><span class="period-dot previous"></span><div><b>上期AI读取数据表</b><small>提供上期对比值和月内历史数据</small></div><em>必需</em></div>
+                    <div class="report-dropzone" data-report-dropzone="previousAiRead" tabindex="0" role="button" aria-label="选择上期AI读取数据表 Excel">
+                      <input type="file" id="report-previous-ai-read-file" accept=".xlsx" hidden />
+                      <div class="drop-empty"><span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span><b>点击选择文件</b><p>上期AI读取数据表</p><small>.xlsx，不超过 50 MB</small></div>
+                      <div class="file-selected" hidden><span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span><div><b class="file-name"></b><small class="file-size"></small></div><button class="remove-file" type="button" aria-label="移除上期AI读取数据表"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
                     </div>
                   </div>
 
@@ -417,24 +444,27 @@
 
                 <div class="rule-callout ready unknown-rule-callout">
                   <div class="callout-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></div>
-                  <div><b>数据规则与固定模板已就绪</b><p>网页直接调用现有report-data构建器和HTML生成器，不会重新实现计算规则。</p></div>
+                  <div><b>数据规则与固定模板已就绪</b><p>网页调用已验证的原始数据编排、report-data构建和HTML生成模块，不会重新实现计算规则。</p></div>
                 </div>
 
                 <div class="analysis-error" id="report-generation-error" role="alert" hidden></div>
                 <div class="panel-actions">
-                  <p id="report-file-readiness"><span>0 / 3</span> 项文件已选择</p>
+                  <p id="report-file-readiness"><span>0 / 6</span> 项文件已选择</p>
                   <button class="primary-button" type="button" id="report-generate-button" disabled>
                     <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg>
-                    <span>请先选择三份文件</span>
+                    <span>请先选择六份文件</span>
                   </button>
                 </div>
               </section>
 
               <aside class="panel readiness-panel">
                 <div class="panel-header compact"><div><span class="step-number">02</span><div><h3>生成准备度</h3><p>生成周报前的必要条件</p></div></div></div>
-                <div class="readiness-score"><div class="score-ring" id="report-score-ring"><span><span id="report-score-value">25</span><small>%</small></span></div><div><b id="report-readiness-title">规则与模板已就绪</b><p id="report-readiness-copy">请补充三份数据文件</p></div></div>
+                <div class="readiness-score"><div class="score-ring" id="report-score-ring"><span><span id="report-score-value">14</span><small>%</small></span></div><div><b id="report-readiness-title">规则与模板已就绪</b><p id="report-readiness-copy">请补充六份数据文件</p></div></div>
                 <div class="requirements-mini">
-                  <div data-report-requirement="callAi"><i></i><span>AI读取数据表</span><em>待选择</em></div>
+                  <div data-report-requirement="callDetail"><i></i><span>本期通话详单</span><em>待选择</em></div>
+                  <div data-report-requirement="serviceAi"><i></i><span>本期极联云+AI数据</span><em>待选择</em></div>
+                  <div data-report-requirement="aiStatistics"><i></i><span>本期AI统计详情</span><em>待选择</em></div>
+                  <div data-report-requirement="previousAiRead"><i></i><span>上期AI读取数据表</span><em>待选择</em></div>
                   <div data-report-requirement="hotIntent"><i></i><span>本期热门意图</span><em>待选择</em></div>
                   <div data-report-requirement="knowledgeBase"><i></i><span>AI知识库全集</span><em>待选择</em></div>
                   <div class="done" data-report-requirement="rules"><i><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg></i><span>规则与固定模板</span><em>已配置</em></div>
@@ -447,7 +477,7 @@
               <div class="unknown-result-placeholder" id="report-result-placeholder">
                 <span><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg></span>
                 <b id="report-empty-title">等待生成周报</b>
-                <p id="report-empty-copy">上传三份Excel后点击“生成周报”，结果将在此处提供。</p>
+                <p id="report-empty-copy">上传六份Excel后点击“生成周报”，结果将在此处提供。</p>
               </div>
               <div class="report-generation-results" id="report-generation-results" aria-live="polite" hidden>
                 <div class="report-result-card">
@@ -484,6 +514,6 @@
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="/assets/app.js?v=0.1.6" type="module"></script>
+    <script src="/assets/app.js?v=0.1.7" type="module"></script>
   </body>
 </html>

@@ -16,6 +16,14 @@ const viewMeta = {
 
 const CHECK_ICON = '<svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg>';
 const UNKNOWN_ANALYSIS_TIMEOUT_MS = 30 * 60 * 1000;
+const REPORT_REQUIRED_FILES = [
+  ["callDetail", "本期通话详单"],
+  ["serviceAi", "本期极联云+AI数据"],
+  ["aiStatistics", "本期AI统计详情"],
+  ["previousAiRead", "上期AI读取数据表"],
+  ["hotIntent", "本期热门意图"],
+  ["knowledgeBase", "AI知识库全集"],
+];
 const state = {
   current: null,
   previous: null,
@@ -35,7 +43,10 @@ const unknownState = {
 };
 
 const reportState = {
-  callAi: null,
+  callDetail: null,
+  serviceAi: null,
+  aiStatistics: null,
+  previousAiRead: null,
   hotIntent: null,
   knowledgeBase: null,
   reportId: null,
@@ -777,7 +788,7 @@ function resetReportResult() {
   reportResultPlaceholder.hidden = false;
   reportResultPlaceholder.classList.remove("analyzing");
   document.querySelector("#report-empty-title").textContent = "等待生成周报";
-  document.querySelector("#report-empty-copy").textContent = "上传三份Excel后点击“生成周报”，结果将在此处提供。";
+  document.querySelector("#report-empty-copy").textContent = "上传六份Excel后点击“生成周报”，结果将在此处提供。";
   document.querySelector("#report-result-description").textContent = "生成完成后可直接打开或下载HTML周报";
 }
 
@@ -825,20 +836,19 @@ function setReportRequirement(name, complete) {
 }
 
 function updateReportReadiness() {
-  const selectedCount = Number(Boolean(reportState.callAi))
-    + Number(Boolean(reportState.hotIntent))
-    + Number(Boolean(reportState.knowledgeBase));
-  const percent = (selectedCount + 1) * 25;
-  const allReady = selectedCount === 3;
+  const selectedCount = REPORT_REQUIRED_FILES.reduce(
+    (count, [kind]) => count + Number(Boolean(reportState[kind])),
+    0,
+  );
+  const percent = Math.round(((selectedCount + 1) / (REPORT_REQUIRED_FILES.length + 1)) * 100);
+  const allReady = selectedCount === REPORT_REQUIRED_FILES.length;
 
-  document.querySelector("#report-file-readiness").innerHTML = `<span>${selectedCount} / 3</span> 项文件已选择`;
+  document.querySelector("#report-file-readiness").innerHTML = `<span>${selectedCount} / ${REPORT_REQUIRED_FILES.length}</span> 项文件已选择`;
   document.querySelector("#report-score-value").textContent = String(percent);
   document.querySelector("#report-score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
-  document.querySelector("#report-readiness-title").textContent = allReady ? "可以生成周报" : "规则与模板已就绪";
-  document.querySelector("#report-readiness-copy").textContent = allReady ? "三份数据文件均已选择" : "请补充三份数据文件";
-  setReportRequirement("callAi", Boolean(reportState.callAi));
-  setReportRequirement("hotIntent", Boolean(reportState.hotIntent));
-  setReportRequirement("knowledgeBase", Boolean(reportState.knowledgeBase));
+  document.querySelector("#report-readiness-title").textContent = allReady ? "文件已准备，可以生成周报" : "规则与模板已就绪";
+  document.querySelector("#report-readiness-copy").textContent = allReady ? "六份必需数据文件均已选择" : "请补充六份必需数据文件";
+  REPORT_REQUIRED_FILES.forEach(([kind]) => setReportRequirement(kind, Boolean(reportState[kind])));
   setReportRequirement("rules", true);
 
   reportGenerateButton.disabled = !allReady || reportState.isGenerating;
@@ -846,7 +856,7 @@ function updateReportReadiness() {
   if (reportState.isGenerating) label.textContent = "正在生成…";
   else if (reportState.reportId) label.textContent = "重新生成";
   else if (allReady) label.textContent = "生成周报";
-  else label.textContent = "请先选择三份文件";
+  else label.textContent = "请先选择六份文件";
 }
 
 function setReportGenerating(isGenerating) {
@@ -871,8 +881,10 @@ function renderReportResult(payload) {
 }
 
 async function runReportGeneration() {
-  if (!reportState.callAi || !reportState.hotIntent || !reportState.knowledgeBase || reportState.isGenerating) {
-    showReportError("请先选择AI读取数据表、本期热门意图和AI知识库全集三份Excel。");
+  if (reportState.isGenerating) return;
+  const missingFiles = REPORT_REQUIRED_FILES.filter(([kind]) => !reportState[kind]);
+  if (missingFiles.length) {
+    showReportError(`请先选择${missingFiles.map(([, label]) => label).join("、")}。`);
     return;
   }
 
@@ -880,12 +892,15 @@ async function runReportGeneration() {
   resetReportResult();
   setReportGenerating(true);
   reportResultPlaceholder.classList.add("analyzing");
-  document.querySelector("#report-empty-title").textContent = "正在生成周报";
-  document.querySelector("#report-empty-copy").textContent = "正在解析Excel、校验report-data并注入固定HTML模板，请稍候…";
-  document.querySelector("#report-result-description").textContent = "正在调用已验证的数据构建与HTML生成模块";
+  document.querySelector("#report-empty-title").textContent = "原始数据处理中";
+  document.querySelector("#report-empty-copy").textContent = "本次请求将依次完成：原始数据处理中 → 周报数据生成中 → HTML周报生成中，请稍候…";
+  document.querySelector("#report-result-description").textContent = "正在调用已验证的原始数据周报编排链路";
 
   const formData = new FormData();
-  formData.append("call_ai_file", reportState.callAi);
+  formData.append("call_detail_file", reportState.callDetail);
+  formData.append("service_ai_file", reportState.serviceAi);
+  formData.append("ai_statistics_file", reportState.aiStatistics);
+  formData.append("previous_ai_read_file", reportState.previousAiRead);
   formData.append("hot_intent_file", reportState.hotIntent);
   formData.append("knowledge_base_file", reportState.knowledgeBase);
   if (reportNewQuestions.value.trim()) formData.append("new_questions", reportNewQuestions.value);
@@ -893,7 +908,7 @@ async function runReportGeneration() {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 300000);
   try {
-    const response = await fetch("/api/v1/weekly-report/generate", {
+    const response = await fetch("/api/v1/weekly-report/generate-from-raw", {
       method: "POST",
       body: formData,
       signal: controller.signal,
