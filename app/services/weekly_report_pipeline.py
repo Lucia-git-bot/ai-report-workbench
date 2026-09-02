@@ -135,6 +135,8 @@ def _run_pipeline(
     hot_intent: Path,
     knowledge_base: Path,
     new_questions: Sequence[str] | str | None,
+    monthly_ai_month: str | None,
+    monthly_ai_resolution_rate: object | None,
     output_html: Path,
     work_directory: Path,
     preserve_intermediates: bool,
@@ -152,6 +154,8 @@ def _run_pipeline(
             previous_ai_read_excel=previous_ai_read,
             output_path=ai_read_path,
             validation_output=ai_validation_path,
+            monthly_ai_month=monthly_ai_month,
+            monthly_ai_resolution_rate=monthly_ai_resolution_rate,
         )
     except AIReadDataBuildError as exc:
         if _is_raw_structure_error(exc):
@@ -223,6 +227,8 @@ def generate_weekly_report_from_raw(
     *,
     intermediate_directory: str | Path | None = None,
     template_path: str | Path = DEFAULT_TEMPLATE_PATH,
+    monthly_ai_month: str | None = None,
+    monthly_ai_resolution_rate: object | None = None,
 ) -> WeeklyReportPipelineResult:
     """从四份原始AI/通话输入生成最终固定模板周报。
 
@@ -258,6 +264,8 @@ def generate_weekly_report_from_raw(
             hot_intent=hot_intent,
             knowledge_base=knowledge_base,
             new_questions=new_questions,
+            monthly_ai_month=monthly_ai_month,
+            monthly_ai_resolution_rate=monthly_ai_resolution_rate,
             output_html=destination,
             work_directory=workspace,
             preserve_intermediates=True,
@@ -273,6 +281,8 @@ def generate_weekly_report_from_raw(
             hot_intent=hot_intent,
             knowledge_base=knowledge_base,
             new_questions=new_questions,
+            monthly_ai_month=monthly_ai_month,
+            monthly_ai_resolution_rate=monthly_ai_resolution_rate,
             output_html=destination,
             work_directory=Path(temp_directory),
             preserve_intermediates=False,
@@ -289,4 +299,3 @@ __all__ = [
     "WeeklyReportPipelineResult",
     "generate_weekly_report_from_raw",
 ]
-

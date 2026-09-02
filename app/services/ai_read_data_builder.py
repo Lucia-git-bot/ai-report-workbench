@@ -5,8 +5,8 @@
 - docs/ai-read-data-unresolved.md
 
 本模块直接用 Python 完成原工作簿公式对应的计算，输出工作簿不依赖 Excel
-重新计算。第一阶段只支持报告周期位于同一个自然月内，月度 AI 解决率历史
-只从上期工作簿继承。
+重新计算。通话明细按自然月累计，并在跨月周执行替换滚动；月度 AI 解决率
+默认继承上期，也可接收一条人工确认的月份更新。
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from openpyxl.utils.datetime import from_excel
+from openpyxl.utils.datetime import from_excel, to_excel
 from openpyxl.utils.exceptions import InvalidFileException
 
 
@@ -130,6 +130,8 @@ SUMMARY_NUMBER = "#,##0"
 PERCENT_FORMAT = "0.00%"
 DATE_FORMAT = "yyyy-mm-dd"
 FLOAT_TOLERANCE = 1e-12
+MONTH_PATTERN = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+MONTHLY_HISTORY_LIMIT = 16
 
 
 class AIReadDataBuildError(Exception):
@@ -506,8 +508,110 @@ def _sheet_values(sheet, *, min_row: int, max_row: int, min_col: int, max_col: i
     ]
 
 
+def _month_key(value: object, *, epoch, context: str) -> tuple[int, int]:
+    if isinstance(value, datetime):
+        parsed = value.date()
+    elif isinstance(value, date):
+        parsed = value
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            converted = from_excel(value, epoch=epoch)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise WorkbookValidationError(f"{context}不是有效月份。") from exc
+        parsed = converted.date() if isinstance(converted, datetime) else converted
+        if not isinstance(parsed, date):
+            raise WorkbookValidationError(f"{context}不是有效月份。")
+    else:
+        match = MONTH_PATTERN.fullmatch(_text(value))
+        if not match:
+            raise WorkbookValidationError(f"{context}必须使用YYYY-MM格式。")
+        return int(match.group(1)), int(match.group(2))
+    return parsed.year, parsed.month
+
+
+def _validated_monthly_history(
+    rows: Sequence[tuple[object, object]], *, epoch
+) -> list[tuple[int, int]]:
+    if len(rows) < 2:
+        raise WorkbookValidationError("上期AI读取数据表的月度解决率历史为空。")
+    months: list[tuple[int, int]] = []
+    for row_number, (month_value, rate_value) in enumerate(rows[1:], start=2):
+        month = _month_key(
+            month_value,
+            epoch=epoch,
+            context=f"上期月度解决率第{row_number}行月份",
+        )
+        if month in months:
+            raise WorkbookValidationError(
+                f"上期月度解决率存在重复月份：{month[0]:04d}-{month[1]:02d}。"
+            )
+        if months and month <= months[-1]:
+            raise WorkbookValidationError("上期月度解决率月份必须按时间升序排列。")
+        rate = _parse_number(rate_value, context=f"上期月度解决率第{row_number}行解决率")
+        if not 0 <= rate <= 1:
+            raise WorkbookValidationError(
+                f"上期月度解决率第{row_number}行解决率必须在0到1之间。"
+            )
+        months.append(month)
+    return months
+
+
+def _parse_monthly_update(
+    month: object | None,
+    resolution_rate: object | None,
+) -> tuple[tuple[int, int], float] | None:
+    if month is None and resolution_rate is None:
+        return None
+    if month is None or resolution_rate is None:
+        raise WorkbookValidationError("月度AI解决率更新必须同时提供月份和解决率。")
+    match = MONTH_PATTERN.fullmatch(_text(month))
+    if not match:
+        raise WorkbookValidationError("月度AI解决率月份必须使用YYYY-MM格式，例如2026-08。")
+    month_key = (int(match.group(1)), int(match.group(2)))
+    raw_rate = _text(resolution_rate)
+    try:
+        if isinstance(resolution_rate, str) and raw_rate.endswith("%"):
+            rate = float(raw_rate[:-1].strip()) / 100
+        elif isinstance(resolution_rate, bool):
+            raise ValueError
+        else:
+            rate = float(resolution_rate)
+    except (TypeError, ValueError) as exc:
+        raise WorkbookValidationError(
+            "月度AI解决率必须使用百分比（如75.3%）或0到1之间的小数。"
+        ) from exc
+    if not math.isfinite(rate) or not 0 <= rate <= 1:
+        raise WorkbookValidationError("月度AI解决率必须在0%到100%之间。")
+    return month_key, rate
+
+
+def _apply_monthly_update(
+    rows: Sequence[tuple[object, object]],
+    months: Sequence[tuple[int, int]],
+    update: tuple[tuple[int, int], float] | None,
+) -> list[tuple[object, object]]:
+    if update is None:
+        return list(rows)
+    update_month, update_rate = update
+    header = rows[0]
+    data = [
+        (month, month_value, rate_value)
+        for month, (month_value, rate_value) in zip(months, rows[1:])
+    ]
+    for index, (month, month_value, _) in enumerate(data):
+        if month == update_month:
+            data[index] = (month, month_value, update_rate)
+            return [header, *((month_value, rate) for _, month_value, rate in data)]
+
+    month_value = to_excel(date(update_month[0], update_month[1], 1))
+    data.append((update_month, month_value, update_rate))
+    data.sort(key=lambda item: item[0])
+    data = data[-MONTHLY_HISTORY_LIMIT:]
+    return [header, *((stored_month, rate) for _, stored_month, rate in data)]
+
+
 def _read_previous(
-    source: object, *, current_start: date
+    source: object, *, current_start: date, current_end: date
 ) -> tuple[dict[str, object], list[CallRecord]]:
     label = "上期AI读取数据表"
     workbook = _open_workbook(source, label=label)
@@ -539,9 +643,9 @@ def _read_previous(
             if row[0] is None and row[1] is None:
                 continue
             monthly_rows.append((row[0], row[1]))
-        if not monthly_rows:
-            raise WorkbookValidationError("上期AI读取数据表的月度解决率历史为空。")
+        monthly_months = _validated_monthly_history(monthly_rows, epoch=workbook.epoch)
         values["monthlyRows"] = monthly_rows
+        values["monthlyMonths"] = monthly_months
 
         detail = workbook[CALL_DETAIL_SHEET]
         iterator = iter(detail.iter_rows(values_only=True))
@@ -559,6 +663,10 @@ def _read_previous(
         if mapping is None:
             raise WorkbookValidationError(f"{label}“{CALL_DETAIL_SHEET}”工作表未找到必要表头。")
         records: list[CallRecord] = []
+        same_month_period = (
+            current_start.year == current_end.year
+            and current_start.month == current_end.month
+        )
         for row_number, row in enumerate(iterator, start=header_row + 1):
             if not any(value is not None and _text(value) != "" for value in row):
                 continue
@@ -566,7 +674,7 @@ def _read_previous(
                 row[mapping["呼叫时间"]], epoch=workbook.epoch, context=f"{label}第{row_number}行呼叫时间"
             )
             current_date = call_datetime.date()
-            if not (
+            if not same_month_period or not (
                 current_date.year == current_start.year
                 and current_date.month == current_start.month
                 and current_date < current_start
@@ -1389,14 +1497,14 @@ def build_ai_read_data(
     *,
     validation_output: str | Path | None = None,
     reference_excel: str | Path | None = None,
+    monthly_ai_month: str | None = None,
+    monthly_ai_resolution_rate: object | None = None,
 ) -> AIReadDataBuildResult:
     """构建无公式依赖的 AI读取数据表，并生成结构化对账结果。"""
 
     current_records, _ = _read_call_records(call_detail_excel, label="本期通话详单")
     start = min(record.call_date for record in current_records)
     end = max(record.call_date for record in current_records)
-    if (start.year, start.month) != (end.year, end.month):
-        raise WorkbookValidationError("当前版本尚未配置跨月通话明细滚动规则。")
     if (end - start).days != 6:
         raise WorkbookValidationError(
             f"本期通话详单应覆盖连续7天，实际日期范围为{start.isoformat()}至{end.isoformat()}。"
@@ -1411,7 +1519,20 @@ def build_ai_read_data(
     platform_header, platform_row, platform_values = _read_platform(
         service_ai_excel, expected_period=(start, end)
     )
-    previous, historical_records = _read_previous(previous_ai_read_excel, current_start=start)
+    previous, historical_records = _read_previous(
+        previous_ai_read_excel,
+        current_start=start,
+        current_end=end,
+    )
+    monthly_update = _parse_monthly_update(
+        monthly_ai_month,
+        monthly_ai_resolution_rate,
+    )
+    monthly_rows = _apply_monthly_update(
+        previous["monthlyRows"],
+        previous["monthlyMonths"],
+        monthly_update,
+    )
 
     historical_ids = {_text(record.raw[0]) for record in historical_records if _text(record.raw[0])}
     current_ids = {_text(record.raw[0]) for record in current_records if _text(record.raw[0])}
@@ -1449,7 +1570,7 @@ def build_ai_read_data(
         rate_rows=rate_rows,
         ai_rows=ai_output_rows,
         platform_rows=platform_rows,
-        monthly_rows=previous["monthlyRows"],
+        monthly_rows=monthly_rows,
         historical_records=historical_records,
         current_records=current_records,
     )

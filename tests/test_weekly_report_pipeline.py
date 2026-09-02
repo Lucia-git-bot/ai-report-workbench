@@ -5,10 +5,11 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from openpyxl import Workbook
 
-from app.services.ai_read_data_builder import CALL_DETAIL_HEADERS
+from app.services.ai_read_data_builder import CALL_DETAIL_HEADERS, WorkbookValidationError
 from app.services.report_data_builder import write_report_data
 from app.services.report_html_generator import DEFAULT_TEMPLATE_PATH, generate_report_html
 from app.services.weekly_report_pipeline import (
@@ -119,31 +120,30 @@ class WeeklyReportPipelineValidationTests(unittest.TestCase):
                     root / "output.html",
                 )
 
-    def test_cross_month_period_identifies_ai_read_generation_stage(self) -> None:
+    def test_monthly_update_validation_identifies_ai_read_generation_stage(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            call = root / "call.xlsx"
-            start = date(2026, 8, 29)
-            _create_call_workbook(
-                call,
-                [start + timedelta(days=offset) for offset in range(7)],
-            )
-            other_files = [root / f"input-{index}.xlsx" for index in range(5)]
-            for path in other_files:
+            files = [root / f"input-{index}.xlsx" for index in range(6)]
+            for path in files:
                 _create_dummy_xlsx(path)
-            with self.assertRaisesRegex(
-                AIReadDataGenerationError,
-                r"AI读取数据生成失败：当前版本尚未配置跨月通话明细滚动规则",
-            ):
-                generate_weekly_report_from_raw(
-                    call,
-                    other_files[0],
-                    other_files[1],
-                    other_files[2],
-                    other_files[3],
-                    other_files[4],
-                    root / "output.html",
-                )
+            with patch(
+                "app.services.weekly_report_pipeline.build_ai_read_data",
+                side_effect=WorkbookValidationError("月度AI解决率月份必须使用YYYY-MM格式。"),
+            ) as build_mock:
+                with self.assertRaisesRegex(
+                    AIReadDataGenerationError,
+                    r"AI读取数据生成失败：月度AI解决率月份必须使用YYYY-MM格式",
+                ):
+                    generate_weekly_report_from_raw(
+                        *files,
+                        root / "output.html",
+                        monthly_ai_month="2026/08",
+                        monthly_ai_resolution_rate="75.3%",
+                    )
+            self.assertEqual(build_mock.call_args.kwargs["monthly_ai_month"], "2026/08")
+            self.assertEqual(
+                build_mock.call_args.kwargs["monthly_ai_resolution_rate"], "75.3%"
+            )
 
 
 @unittest.skipUnless(HISTORICAL_FILES_AVAILABLE, "08.24-08.30历史周报文件不可用")
@@ -221,4 +221,3 @@ class HistoricalWeeklyReportPipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

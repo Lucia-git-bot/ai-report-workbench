@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.utils.datetime import from_excel, to_excel
 
 from app.services.ai_read_data_builder import (
     AI_HEADERS,
@@ -164,7 +165,13 @@ def _create_platform(path: Path, start: date) -> None:
     workbook.close()
 
 
-def _create_previous(path: Path, start: date) -> None:
+def _create_previous(
+    path: Path,
+    start: date,
+    *,
+    history_dates: list[date] | None = None,
+    monthly_entries: list[tuple[date, float]] | None = None,
+) -> None:
     workbook = Workbook()
     summary = workbook.active
     summary.title = "数据汇总"
@@ -191,15 +198,24 @@ def _create_previous(path: Path, start: date) -> None:
         platform.cell(10, column, value)
     monthly = workbook.create_sheet("全自动解决率月度")
     monthly.append(["全自动解决率\n数据月环比变化", None])
-    monthly.append([45748, 0.567])
+    for month, rate in monthly_entries or [(date(2025, 4, 1), 0.567)]:
+        monthly.append([to_excel(month), rate])
     detail = workbook.create_sheet("通话详单")
     detail.append(CALL_DETAIL_HEADERS)
-    detail.append(
-        _call_row("history-1", date(start.year, start.month, 1), call_type="呼入", called="x", source="--")
-    )
-    detail.append(
-        _call_row("history-2", date(start.year, start.month, 2), call_type="呼入", called="x", source="--")
-    )
+    selected_history_dates = history_dates or [
+        date(start.year, start.month, 1),
+        date(start.year, start.month, 2),
+    ]
+    for index, history_date in enumerate(selected_history_dates, start=1):
+        detail.append(
+            _call_row(
+                f"history-{index}",
+                history_date,
+                call_type="呼入",
+                called="x",
+                source="--",
+            )
+        )
     workbook.save(path)
     workbook.close()
 
@@ -275,19 +291,196 @@ class AIReadDataBuilderTests(unittest.TestCase):
             self.assertEqual(payload["summary"]["dailyMetricChecks"], 84)
             self.assertEqual(payload["mismatches"], [])
 
-    def test_cross_month_period_is_rejected(self) -> None:
+    @staticmethod
+    def _detail_dates(path: Path) -> list[date]:
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        try:
+            sheet = workbook["通话详单"]
+            call_time_column = CALL_DETAIL_HEADERS.index("呼叫时间")
+            result = []
+            for row in sheet.iter_rows(min_row=2, values_only=True):
+                value = row[call_time_column]
+                result.append(value.date() if hasattr(value, "date") else date.fromisoformat(str(value)[:10]))
+            return result
+        finally:
+            workbook.close()
+
+    @staticmethod
+    def _monthly_values(path: Path) -> list[tuple[object, object]]:
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        try:
+            return list(workbook["全自动解决率月度"].iter_rows(max_col=2, values_only=True))
+        finally:
+            workbook.close()
+
+    @staticmethod
+    def _sixteen_months() -> list[tuple[date, float]]:
+        result = []
+        year, month = 2025, 4
+        for index in range(16):
+            result.append((date(year, month, 1), 0.50 + index / 100))
+            month += 1
+            if month == 13:
+                year += 1
+                month = 1
+        return result
+
+    def test_same_month_roll_keeps_existing_current_month_history(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             folder = Path(temp_dir)
-            files = self._fixtures(folder, start=date(2026, 8, 29))
-            with self.assertRaisesRegex(
-                WorkbookValidationError, "当前版本尚未配置跨月通话明细滚动规则"
-            ):
+            files = self._fixtures(folder)
+            output = folder / "output.xlsx"
+            build_ai_read_data(
+                files["call"], files["platform"], files["ai"], files["previous"], output
+            )
+            dates = self._detail_dates(output)
+            self.assertEqual(min(dates), date(2026, 8, 1))
+            self.assertEqual(max(dates), date(2026, 8, 30))
+            self.assertEqual(dates.count(date(2026, 8, 1)), 1)
+            self.assertEqual(dates.count(date(2026, 8, 2)), 1)
+
+    def test_cross_month_period_replaces_previous_month_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            files = self._fixtures(folder, start=date(2026, 8, 31))
+            output = folder / "output.xlsx"
+            result = build_ai_read_data(
+                files["call"], files["platform"], files["ai"], files["previous"], output
+            )
+            dates = self._detail_dates(output)
+            self.assertEqual(set(dates), {date(2026, 8, 31) + timedelta(days=i) for i in range(7)})
+            self.assertNotIn(date(2026, 8, 1), dates)
+            self.assertNotIn(date(2026, 8, 2), dates)
+            self.assertEqual(result.metrics["historicalDetailCount"], 0)
+
+    def test_next_new_month_period_drops_cross_month_old_date(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            first_root = root / "first"
+            second_root = root / "second"
+            first_root.mkdir()
+            second_root.mkdir()
+            first = self._fixtures(first_root, start=date(2026, 8, 31))
+            first_output = first_root / "output.xlsx"
+            build_ai_read_data(
+                first["call"], first["platform"], first["ai"], first["previous"], first_output
+            )
+            second = self._fixtures(second_root, start=date(2026, 9, 7))
+            second_output = second_root / "output.xlsx"
+            result = build_ai_read_data(
+                second["call"], second["platform"], second["ai"], first_output, second_output
+            )
+            dates = self._detail_dates(second_output)
+            self.assertNotIn(date(2026, 8, 31), dates)
+            self.assertEqual(min(dates), date(2026, 9, 1))
+            self.assertEqual(max(dates), date(2026, 9, 13))
+            self.assertEqual(result.metrics["historicalDetailCount"], 36)
+
+    def test_cross_month_week_metrics_only_use_report_period(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            files = self._fixtures(folder, start=date(2026, 8, 31))
+            result = build_ai_read_data(
+                files["call"], files["platform"], files["ai"], files["previous"], folder / "output.xlsx"
+            )
+            self.assertEqual(result.report_period, (date(2026, 8, 31), date(2026, 9, 6)))
+            self.assertEqual(result.metrics["totals"]["totalInbound"], 35)
+            self.assertEqual(result.metrics["totals"]["aiSessions"], 7)
+            self.assertEqual(result.metrics["totals"]["aiResolved"], 7)
+
+    def test_no_monthly_update_preserves_history_exactly(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            files = self._fixtures(folder)
+            output = folder / "output.xlsx"
+            build_ai_read_data(
+                files["call"], files["platform"], files["ai"], files["previous"], output
+            )
+            self.assertEqual(self._monthly_values(output), self._monthly_values(files["previous"]))
+
+    def test_new_monthly_value_appends_and_drops_earliest(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            files = self._fixtures(folder)
+            _create_previous(
+                files["previous"], date(2026, 8, 24), monthly_entries=self._sixteen_months()
+            )
+            output = folder / "output.xlsx"
+            build_ai_read_data(
+                files["call"], files["platform"], files["ai"], files["previous"], output,
+                monthly_ai_month="2026-08", monthly_ai_resolution_rate="75.30%",
+            )
+            rows = self._monthly_values(output)[1:]
+            months = [from_excel(row[0]).strftime("%Y-%m") for row in rows]
+            self.assertEqual(len(rows), 16)
+            self.assertEqual(months[0], "2025-05")
+            self.assertEqual(months[-1], "2026-08")
+            self.assertAlmostEqual(rows[-1][1], 0.753)
+
+    def test_existing_monthly_value_is_updated_without_window_change(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            files = self._fixtures(folder)
+            months = self._sixteen_months()
+            months[-1] = (date(2026, 8, 1), 0.753)
+            _create_previous(files["previous"], date(2026, 8, 24), monthly_entries=months)
+            output = folder / "output.xlsx"
+            build_ai_read_data(
+                files["call"], files["platform"], files["ai"], files["previous"], output,
+                monthly_ai_month="2026-08", monthly_ai_resolution_rate=0.758,
+            )
+            rows = self._monthly_values(output)[1:]
+            self.assertEqual(len(rows), 16)
+            self.assertEqual(from_excel(rows[0][0]).strftime("%Y-%m"), "2025-04")
+            self.assertEqual(from_excel(rows[-1][0]).strftime("%Y-%m"), "2026-08")
+            self.assertAlmostEqual(rows[-1][1], 0.758)
+
+    def test_invalid_monthly_month_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            files = self._fixtures(folder)
+            with self.assertRaisesRegex(WorkbookValidationError, "必须使用YYYY-MM格式"):
                 build_ai_read_data(
-                    files["call"],
-                    files["platform"],
-                    files["ai"],
-                    files["previous"],
-                    folder / "output.xlsx",
+                    files["call"], files["platform"], files["ai"], files["previous"],
+                    folder / "output.xlsx", monthly_ai_month="2026/08",
+                    monthly_ai_resolution_rate="75.3%",
+                )
+
+    def test_invalid_monthly_rate_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            files = self._fixtures(folder)
+            with self.assertRaisesRegex(WorkbookValidationError, "必须在0%到100%之间"):
+                build_ai_read_data(
+                    files["call"], files["platform"], files["ai"], files["previous"],
+                    folder / "output.xlsx", monthly_ai_month="2026-08",
+                    monthly_ai_resolution_rate="125%",
+                )
+
+    def test_duplicate_months_in_history_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            files = self._fixtures(folder)
+            _create_previous(
+                files["previous"], date(2026, 8, 24),
+                monthly_entries=[(date(2026, 7, 1), 0.7), (date(2026, 7, 1), 0.71)],
+            )
+            with self.assertRaisesRegex(WorkbookValidationError, "存在重复月份：2026-07"):
+                build_ai_read_data(
+                    files["call"], files["platform"], files["ai"], files["previous"], folder / "output.xlsx"
+                )
+
+    def test_unsorted_months_in_history_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            folder = Path(temp_dir)
+            files = self._fixtures(folder)
+            _create_previous(
+                files["previous"], date(2026, 8, 24),
+                monthly_entries=[(date(2026, 8, 1), 0.7), (date(2026, 7, 1), 0.71)],
+            )
+            with self.assertRaisesRegex(WorkbookValidationError, "必须按时间升序排列"):
+                build_ai_read_data(
+                    files["call"], files["platform"], files["ai"], files["previous"], folder / "output.xlsx"
                 )
 
 
