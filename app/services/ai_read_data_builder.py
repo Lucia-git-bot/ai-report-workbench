@@ -610,6 +610,26 @@ def _apply_monthly_update(
     return [header, *((stored_month, rate) for _, stored_month, rate in data)]
 
 
+def is_rolling_history_date(
+    candidate: date,
+    *,
+    current_start: date,
+    current_end: date,
+) -> bool:
+    """Return whether a saved call belongs in the next period's month-to-date history."""
+
+    same_month_period = (
+        current_start.year == current_end.year
+        and current_start.month == current_end.month
+    )
+    return (
+        same_month_period
+        and candidate.year == current_start.year
+        and candidate.month == current_start.month
+        and candidate < current_start
+    )
+
+
 def _read_previous(
     source: object, *, current_start: date, current_end: date
 ) -> tuple[dict[str, object], list[CallRecord]]:
@@ -663,10 +683,6 @@ def _read_previous(
         if mapping is None:
             raise WorkbookValidationError(f"{label}“{CALL_DETAIL_SHEET}”工作表未找到必要表头。")
         records: list[CallRecord] = []
-        same_month_period = (
-            current_start.year == current_end.year
-            and current_start.month == current_end.month
-        )
         for row_number, row in enumerate(iterator, start=header_row + 1):
             if not any(value is not None and _text(value) != "" for value in row):
                 continue
@@ -674,10 +690,10 @@ def _read_previous(
                 row[mapping["呼叫时间"]], epoch=workbook.epoch, context=f"{label}第{row_number}行呼叫时间"
             )
             current_date = call_datetime.date()
-            if not same_month_period or not (
-                current_date.year == current_start.year
-                and current_date.month == current_start.month
-                and current_date < current_start
+            if not is_rolling_history_date(
+                current_date,
+                current_start=current_start,
+                current_end=current_end,
             ):
                 continue
             wait_seconds = _parse_wait_seconds(
@@ -1614,3 +1630,20 @@ def build_ai_read_data(
         metrics=metrics,
         validation=validation,
     )
+
+
+__all__ = [
+    "AIReadDataBuildError",
+    "AIReadDataBuildResult",
+    "AI_HEADERS",
+    "CALL_DETAIL_HEADERS",
+    "CallRecord",
+    "DataConsistencyError",
+    "MONTHLY_HISTORY_LIMIT",
+    "OUTPUT_SHEETS",
+    "OutputWriteError",
+    "WorkbookReadError",
+    "WorkbookValidationError",
+    "build_ai_read_data",
+    "is_rolling_history_date",
+]
