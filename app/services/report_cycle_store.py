@@ -192,6 +192,11 @@ def _validate_unknown_issue_data(data: Mapping[str, Any]) -> tuple[str, date, da
     )
     if not isinstance(source, Mapping) or not isinstance(source.get("rows"), list):
         raise ReportCycleIntegrityError("unknown-issue缺少原始问题证据。")
+    knowledge_report_data = analysis.get("knowledgeBaseReportData")
+    if not isinstance(knowledge_report_data, Mapping) or not isinstance(
+        knowledge_report_data.get("items"), list
+    ):
+        raise ReportCycleIntegrityError("unknown-issue缺少周报所需的完整知识库数据。")
     if not isinstance(classification, Mapping) or not isinstance(
         classification.get("allGroups"), list
     ):

@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.services.report_data_builder import ReportDataBuildError, write_report_data
@@ -22,6 +23,10 @@ from app.services.report_html_generator import (
 from app.services.weekly_report_pipeline import (
     WeeklyReportPipelineError,
     generate_weekly_report_from_raw,
+)
+from app.services.report_cycle_weekly_report import (
+    CycleWeeklyReportError,
+    generate_weekly_report_from_cycle,
 )
 
 
@@ -43,6 +48,12 @@ _AI_READ_RESULT_FILES: dict[str, Path] = {}
 
 class UploadRequestError(Exception):
     """可直接显示给用户的周报上传请求错误。"""
+
+
+class GenerateFromCycleRequest(BaseModel):
+    client: str
+    start_date: date
+    end_date: date
 
 
 def _request_error(code: str, message: str, status_code: int = 400) -> HTTPException:
@@ -175,6 +186,59 @@ def _retain_ai_read_workbook(
     destination = job_directory / filename
     Path(source_path).replace(destination)
     return destination
+
+
+@router.post("/generate-from-cycle")
+async def generate_from_cycle(request: GenerateFromCycleRequest) -> dict[str, object]:
+    """Generate a report using only the three confirmed cycle modules."""
+
+    job_directory: Path | None = None
+    completed = False
+    try:
+        _cleanup_results()
+        report_id = uuid4().hex
+        job_directory = _TEMP_ROOT / report_id
+        job_directory.mkdir(parents=True, exist_ok=False)
+        output_path = job_directory / OUTPUT_FILENAME
+        report_data_path = job_directory / "report-data.json"
+        result = await run_in_threadpool(
+            generate_weekly_report_from_cycle,
+            request.client,
+            request.start_date,
+            request.end_date,
+            output_path,
+            output_report_data=report_data_path,
+        )
+        _RESULT_FILES[report_id] = output_path
+        completed = True
+        period = result.report_data["basicInfo"]["reportPeriod"]
+        return {
+            "status": "completed",
+            "message": "周报生成完成",
+            "report_id": report_id,
+            "file_name": OUTPUT_FILENAME,
+            "open_url": f"/api/v1/weekly-report/open/{report_id}",
+            "download_url": f"/api/v1/weekly-report/download/{report_id}",
+            "report_period": {
+                "start_date": period["startDate"],
+                "end_date": period["endDate"],
+                "display_text": period["displayText"],
+            },
+            "validation_checks": len(result.html_result.checks),
+            "source_mode": "confirmed-cycle",
+        }
+    except CycleWeeklyReportError as exc:
+        raise _request_error("CYCLE_NOT_READY", str(exc), status.HTTP_409_CONFLICT) from None
+    except ReportHtmlGenerationError as exc:
+        raise _request_error("HTML_GENERATION_FAILED", str(exc)) from None
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("周期周报生成发生未预期异常")
+        raise _request_error("INTERNAL_ERROR", "周期周报生成过程中出现异常，请稍后重试。", 500) from None
+    finally:
+        if job_directory is not None and not completed:
+            shutil.rmtree(job_directory, ignore_errors=True)
 
 
 @router.post("/generate")

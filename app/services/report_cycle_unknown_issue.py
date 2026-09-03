@@ -13,6 +13,7 @@ from app.services.unknown_issue_processor import (
     NewFAQCandidateReview,
     UnknownIssueAnalysis,
 )
+from app.services.report_data_builder import parse_knowledge_base_workbook
 from app.services.report_cycle_store import (
     UNKNOWN_ISSUE_SCHEMA_VERSION,
     ReportCycleArtifactRecord,
@@ -125,6 +126,11 @@ def save_unknown_issue_draft(
     if end_date < start_date:
         raise UnknownIssueCycleBindingError("未知问题报告周期结束日期不能早于开始日期。")
     cycle = cycle_store.load_cycle(client, start_date, end_date, require_confirmed=True)
+    if knowledge_source is None:
+        raise UnknownIssueCycleBindingError(
+            "保存周期未知问题结果时必须提供本次实际使用的AI知识库文件。"
+        )
+    knowledge_report_data = parse_knowledge_base_workbook(knowledge_source)
     groups = [_group(item) for item in analysis.classification.all_groups]
     matches = [
         {
@@ -153,6 +159,7 @@ def save_unknown_issue_draft(
                 "answerField": analysis.knowledge_base.answer_field,
                 "items": [_knowledge_item(item) for item in analysis.knowledge_base.items],
             },
+            "knowledgeBaseReportData": knowledge_report_data,
             "classification": {
                 "allGroups": groups,
                 "highFrequencyIssueIds": [
