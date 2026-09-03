@@ -22,9 +22,12 @@ CLEANED_DATA_FILENAME = "cleaned-data.json"
 METADATA_FILENAME = "metadata.json"
 HOT_INTENT_DATA_FILENAME = "hot-intent.json"
 HOT_INTENT_METADATA_FILENAME = "hot-intent-metadata.json"
+UNKNOWN_ISSUE_DATA_FILENAME = "unknown-issue.json"
+UNKNOWN_ISSUE_METADATA_FILENAME = "unknown-issue-metadata.json"
 CLEANED_DATA_SCHEMA_VERSION = "1.0.0"
 METADATA_SCHEMA_VERSION = "1.0.0"
 HOT_INTENT_SCHEMA_VERSION = "1.0.0"
+UNKNOWN_ISSUE_SCHEMA_VERSION = "1.0.0"
 _STATUS_DRAFT = "draft"
 _STATUS_CONFIRMED = "confirmed"
 
@@ -162,6 +165,73 @@ def _validate_hot_intent_data(data: Mapping[str, Any]) -> tuple[str, date, date]
     long_tail = hot_intents.get("longTail")
     if not isinstance(long_tail, Mapping) or long_tail.get("items") != items[20:]:
         raise ReportCycleIntegrityError("hot-intent长尾与完整意图列表不一致。")
+    return client, start, end
+
+
+def _validate_unknown_issue_data(data: Mapping[str, Any]) -> tuple[str, date, date]:
+    if data.get("schemaVersion") != UNKNOWN_ISSUE_SCHEMA_VERSION:
+        raise ReportCycleIntegrityError("unknown-issue数据版本不受支持。")
+    client = _normalize_client(data.get("client"))
+    period = data.get("reportPeriod")
+    if not isinstance(period, Mapping):
+        raise ReportCycleIntegrityError("unknown-issue缺少报告周期。")
+    start = _parse_date(period.get("startDate"), label="未知问题周期开始日期")
+    end = _parse_date(period.get("endDate"), label="未知问题周期结束日期")
+    if end < start:
+        raise ReportCycleIntegrityError("未知问题周期结束日期不能早于开始日期。")
+    analysis = data.get("unknownIssues")
+    if not isinstance(analysis, Mapping):
+        raise ReportCycleIntegrityError("unknown-issue缺少完整分析结果。")
+    source = analysis.get("source")
+    classification = analysis.get("classification")
+    required_lists = (
+        "knowledgeMatches",
+        "manualReview",
+        "newFaqReviews",
+        "finalNewFaqCandidates",
+    )
+    if not isinstance(source, Mapping) or not isinstance(source.get("rows"), list):
+        raise ReportCycleIntegrityError("unknown-issue缺少原始问题证据。")
+    if not isinstance(classification, Mapping) or not isinstance(
+        classification.get("allGroups"), list
+    ):
+        raise ReportCycleIntegrityError("unknown-issue缺少完整清洗归并结果。")
+    if any(not isinstance(analysis.get(name), list) for name in required_lists):
+        raise ReportCycleIntegrityError("unknown-issue缺少知识库匹配或人工审核结果。")
+    groups = classification["allGroups"]
+    issue_ids = [item.get("issueId") for item in groups if isinstance(item, Mapping)]
+    if len(issue_ids) != len(groups) or len(set(issue_ids)) != len(issue_ids):
+        raise ReportCycleIntegrityError("unknown-issue问题组标识缺失或重复。")
+    final_candidates = analysis["finalNewFaqCandidates"]
+    candidate_ids = [
+        item.get("issueId") for item in final_candidates if isinstance(item, Mapping)
+    ]
+    if len(candidate_ids) != len(final_candidates) or len(set(candidate_ids)) != len(candidate_ids):
+        raise ReportCycleIntegrityError("unknown-issue新增问题候选标识缺失或重复。")
+    if not set(candidate_ids).issubset(set(issue_ids)):
+        raise ReportCycleIntegrityError("unknown-issue新增问题候选引用了不存在的问题组。")
+    candidate_reviews = analysis.get("candidateReviews")
+    final_questions = analysis.get("finalNewQuestions")
+    if candidate_reviews is not None:
+        if not isinstance(candidate_reviews, list) or not isinstance(final_questions, list):
+            raise ReportCycleIntegrityError("未知问题人工审核结果格式无效。")
+        reviewed_ids = [
+            item.get("issueId") for item in candidate_reviews if isinstance(item, Mapping)
+        ]
+        if len(reviewed_ids) != len(candidate_reviews) or len(set(reviewed_ids)) != len(reviewed_ids):
+            raise ReportCycleIntegrityError("未知问题人工审核的问题组标识缺失或重复。")
+        if set(reviewed_ids) != set(candidate_ids):
+            raise ReportCycleIntegrityError("必须完整审核全部新增问题候选。")
+        for item in candidate_reviews:
+            if not isinstance(item.get("retained"), bool):
+                raise ReportCycleIntegrityError("候选问题保留状态必须为布尔值。")
+            if not isinstance(item.get("questionText"), str) or not item["questionText"].strip():
+                raise ReportCycleIntegrityError("候选问题的最终文本不能为空。")
+        retained = [item for item in candidate_reviews if item["retained"]]
+        if final_questions != retained:
+            raise ReportCycleIntegrityError("finalNewQuestions必须只包含人工确认保留的问题。")
+    elif final_questions is not None:
+        raise ReportCycleIntegrityError("finalNewQuestions缺少对应的候选审核记录。")
     return client, start, end
 
 
@@ -416,6 +486,191 @@ class ReportCycleStore:
             self._atomic_write(path, _canonical_json_bytes(metadata))
         return ReportCycleArtifactRecord(data=record.data, metadata=metadata)
 
+    def save_unknown_issue_draft(
+        self,
+        client: str,
+        start_date: date,
+        end_date: date,
+        data: Mapping[str, Any],
+        *,
+        source_files: Sequence[Mapping[str, Any]] = (),
+    ) -> ReportCycleArtifactRecord:
+        """Save a complete unknown-issue analysis in an existing confirmed cycle."""
+
+        cycle = self.load_cycle(client, start_date, end_date, require_confirmed=True)
+        payload = deepcopy(dict(data))
+        stored_client, stored_start, stored_end = _validate_unknown_issue_data(payload)
+        if (stored_client, stored_start, stored_end) != (
+            _normalize_client(client),
+            start_date,
+            end_date,
+        ):
+            raise ReportCycleIntegrityError("未知问题结果与目标客户或报告周期不一致。")
+        cycle_period = cycle.cleaned_data["reportPeriod"]
+        if (
+            cycle.cleaned_data["client"] != stored_client
+            or cycle_period["startDate"] != stored_start.isoformat()
+            or cycle_period["endDate"] != stored_end.isoformat()
+        ):
+            raise ReportCycleIntegrityError("未知问题结果不能写入错误的报告周期。")
+
+        directory = self.cycle_directory(client, start_date, end_date)
+        data_path = directory / UNKNOWN_ISSUE_DATA_FILENAME
+        metadata_path = directory / UNKNOWN_ISSUE_METADATA_FILENAME
+        now = _utc_now()
+        created_at = now
+        if metadata_path.is_file():
+            try:
+                old_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                created_at = str(old_metadata.get("createdAt") or now)
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                created_at = now
+        data_bytes = _canonical_json_bytes(payload)
+        metadata = {
+            "schemaVersion": METADATA_SCHEMA_VERSION,
+            "client": stored_client,
+            "reportPeriod": {
+                "startDate": stored_start.isoformat(),
+                "endDate": stored_end.isoformat(),
+            },
+            "module": "unknownIssue",
+            "status": _STATUS_DRAFT,
+            "createdAt": created_at,
+            "updatedAt": now,
+            "confirmedAt": None,
+            "sourceFiles": [dict(item) for item in source_files],
+            "dataSha256": _sha256_bytes(data_bytes),
+        }
+        with self._lock:
+            self._atomic_write(data_path, data_bytes)
+            self._atomic_write(metadata_path, _canonical_json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=payload, metadata=metadata)
+
+    def load_unknown_issue(
+        self,
+        client: str,
+        start_date: date,
+        end_date: date,
+        *,
+        require_confirmed: bool = True,
+    ) -> ReportCycleArtifactRecord:
+        self.load_cycle(client, start_date, end_date, require_confirmed=False)
+        directory = self.cycle_directory(client, start_date, end_date)
+        data_path = directory / UNKNOWN_ISSUE_DATA_FILENAME
+        metadata_path = directory / UNKNOWN_ISSUE_METADATA_FILENAME
+        if not data_path.is_file() or not metadata_path.is_file():
+            raise ReportCycleNotFoundError(
+                f"未找到{client} {start_date.isoformat()}至{end_date.isoformat()}的未知问题结果。"
+            )
+        try:
+            data_bytes = data_path.read_bytes()
+            data = json.loads(data_bytes.decode("utf-8"))
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ReportCycleIntegrityError("未知问题周期数据损坏或无法读取。") from exc
+        stored_client, stored_start, stored_end = _validate_unknown_issue_data(data)
+        if (stored_client, stored_start, stored_end) != (
+            _normalize_client(client), start_date, end_date
+        ):
+            raise ReportCycleIntegrityError("未知问题目录与数据中的客户或日期不一致。")
+        if metadata.get("dataSha256") != _sha256_bytes(data_bytes):
+            raise ReportCycleIntegrityError("未知问题数据与metadata校验值不一致。")
+        if metadata.get("status") not in {_STATUS_DRAFT, _STATUS_CONFIRMED}:
+            raise ReportCycleIntegrityError("未知问题审核状态无效。")
+        if require_confirmed and metadata["status"] != _STATUS_CONFIRMED:
+            raise ReportCycleNotConfirmedError("该报告周期的未知问题仍为待确认状态。")
+        return ReportCycleArtifactRecord(data=data, metadata=metadata)
+
+    def update_final_new_questions(
+        self,
+        client: str,
+        start_date: date,
+        end_date: date,
+        decisions: Sequence[Mapping[str, Any]],
+    ) -> ReportCycleArtifactRecord:
+        """Save human decisions without accepting a replacement AI analysis payload."""
+
+        with self._lock:
+            self.load_cycle(client, start_date, end_date, require_confirmed=True)
+            record = self.load_unknown_issue(
+                client, start_date, end_date, require_confirmed=False
+            )
+            if record.status != _STATUS_DRAFT:
+                raise ReportCycleIntegrityError("已确认的未知问题结果不能直接修改，请重新分析。")
+            data = deepcopy(dict(record.data))
+            analysis = data["unknownIssues"]
+            candidates = {
+                item["issueId"]: item for item in analysis["finalNewFaqCandidates"]
+            }
+            submitted: dict[str, Mapping[str, Any]] = {}
+            for index, item in enumerate(decisions, start=1):
+                if not isinstance(item, Mapping):
+                    raise ReportCycleIntegrityError(f"第{index}项人工审核结果必须为对象。")
+                issue_id = str(item.get("issueId") or "").strip()
+                if issue_id not in candidates:
+                    raise ReportCycleIntegrityError(f"人工审核引用了无效的问题组：{issue_id or '空'}。")
+                if issue_id in submitted:
+                    raise ReportCycleIntegrityError(f"人工审核重复提交问题组：{issue_id}。")
+                retained = item.get("retained")
+                if not isinstance(retained, bool):
+                    raise ReportCycleIntegrityError(f"问题组{issue_id}缺少明确的保留状态。")
+                question = str(
+                    item.get("questionText") or candidates[issue_id]["standardQuestion"]
+                ).strip()
+                if not question:
+                    raise ReportCycleIntegrityError(f"问题组{issue_id}的最终问题文本不能为空。")
+                submitted[issue_id] = {
+                    "issueId": issue_id,
+                    "questionText": question,
+                    "retained": retained,
+                    "category": candidates[issue_id].get("category", ""),
+                    "sourceStandardQuestion": candidates[issue_id]["standardQuestion"],
+                }
+            if set(submitted) != set(candidates):
+                missing = sorted(set(candidates) - set(submitted))
+                raise ReportCycleIntegrityError(
+                    f"人工审核尚未覆盖全部新增问题候选：{missing}。"
+                )
+            analysis["candidateReviews"] = [
+                submitted[item["issueId"]] for item in analysis["finalNewFaqCandidates"]
+            ]
+            analysis["finalNewQuestions"] = [
+                item for item in analysis["candidateReviews"] if item["retained"]
+            ]
+            _validate_unknown_issue_data(data)
+            data_bytes = _canonical_json_bytes(data)
+            metadata = deepcopy(dict(record.metadata))
+            metadata["updatedAt"] = _utc_now()
+            metadata["dataSha256"] = _sha256_bytes(data_bytes)
+            directory = self.cycle_directory(client, start_date, end_date)
+            self._atomic_write(directory / UNKNOWN_ISSUE_DATA_FILENAME, data_bytes)
+            self._atomic_write(
+                directory / UNKNOWN_ISSUE_METADATA_FILENAME,
+                _canonical_json_bytes(metadata),
+            )
+        return ReportCycleArtifactRecord(data=data, metadata=metadata)
+
+    def confirm_unknown_issue(
+        self, client: str, start_date: date, end_date: date
+    ) -> ReportCycleArtifactRecord:
+        with self._lock:
+            self.load_cycle(client, start_date, end_date, require_confirmed=True)
+            record = self.load_unknown_issue(
+                client, start_date, end_date, require_confirmed=False
+            )
+            if record.status != _STATUS_DRAFT:
+                raise ReportCycleIntegrityError("该报告周期的未知问题不是待确认状态。")
+            if record.data["unknownIssues"].get("candidateReviews") is None:
+                raise ReportCycleIntegrityError("请先完成人工筛选本期新增问题。")
+            metadata = deepcopy(dict(record.metadata))
+            now = _utc_now()
+            metadata["status"] = _STATUS_CONFIRMED
+            metadata["updatedAt"] = now
+            metadata["confirmedAt"] = now
+            path = self.cycle_directory(client, start_date, end_date) / UNKNOWN_ISSUE_METADATA_FILENAME
+            self._atomic_write(path, _canonical_json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=record.data, metadata=metadata)
+
     def module_statuses(
         self, client: str, start_date: date, end_date: date
     ) -> dict[str, str]:
@@ -427,7 +682,59 @@ class ReportCycleStore:
             hot_intent_status = hot_intent.status
         except ReportCycleNotFoundError:
             hot_intent_status = "missing"
-        return {"cleanedData": cycle.status, "hotIntent": hot_intent_status}
+        try:
+            unknown_issue = self.load_unknown_issue(
+                client, start_date, end_date, require_confirmed=False
+            )
+            unknown_issue_status = unknown_issue.status
+        except ReportCycleNotFoundError:
+            unknown_issue_status = "missing"
+        return {
+            "cleanedData": cycle.status,
+            "hotIntent": hot_intent_status,
+            "unknownIssue": unknown_issue_status,
+        }
+
+    def list_cycles(self, *, require_confirmed: bool = False) -> list[ReportCycleRecord]:
+        """List stored cycles newest first without exposing storage paths."""
+
+        if not self.root.is_dir():
+            return []
+        records: list[ReportCycleRecord] = []
+        for client_directory in self.root.iterdir():
+            if not client_directory.is_dir():
+                continue
+            for cycle_directory in client_directory.iterdir():
+                if not cycle_directory.is_dir():
+                    continue
+                metadata_path = cycle_directory / METADATA_FILENAME
+                if not metadata_path.is_file():
+                    continue
+                try:
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    client = _normalize_client(metadata.get("client"))
+                    period = metadata.get("reportPeriod")
+                    if not isinstance(period, Mapping):
+                        raise ReportCycleIntegrityError("周期metadata缺少报告周期。")
+                    start = _parse_date(period.get("startDate"), label="报告周期开始日期")
+                    end = _parse_date(period.get("endDate"), label="报告周期结束日期")
+                    record = self.load_cycle(
+                        client, start, end, require_confirmed=require_confirmed
+                    )
+                except ReportCycleNotConfirmedError:
+                    continue
+                except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                    raise ReportCycleIntegrityError("周期metadata损坏或无法读取。") from exc
+                records.append(record)
+        records.sort(
+            key=lambda item: (
+                item.cleaned_data["reportPeriod"]["endDate"],
+                item.cleaned_data["reportPeriod"]["startDate"],
+                item.cleaned_data["client"],
+            ),
+            reverse=True,
+        )
+        return records
 
     def find_previous_confirmed(self, client: str, current_start: date) -> ReportCycleRecord:
         expected_end = current_start - timedelta(days=1)
@@ -472,4 +779,7 @@ __all__ = [
     "ReportCycleRecord",
     "ReportCycleStore",
     "ReportCycleStoreError",
+    "UNKNOWN_ISSUE_DATA_FILENAME",
+    "UNKNOWN_ISSUE_METADATA_FILENAME",
+    "UNKNOWN_ISSUE_SCHEMA_VERSION",
 ]

@@ -35,6 +35,11 @@ const CLEAN_REQUIRED_FILES = [
 const state = {
   current: null,
   previous: null,
+  cycles: [],
+  selectedCycle: null,
+  cyclesLoaded: false,
+  hotIntentStatus: "missing",
+  confirmedAt: null,
   analysisId: null,
   downloadUrl: null,
   downloadName: null,
@@ -44,6 +49,13 @@ const state = {
 const unknownState = {
   unknown: null,
   knowledge: null,
+  cycles: [],
+  selectedCycle: null,
+  cyclesLoaded: false,
+  status: "missing",
+  confirmedAt: null,
+  candidates: [],
+  candidateReviews: null,
   analysisId: null,
   downloadUrl: null,
   downloadName: null,
@@ -86,6 +98,8 @@ const toast = document.querySelector("#toast");
 const sidebar = document.querySelector("#sidebar");
 const startDate = document.querySelector("#start-date");
 const endDate = document.querySelector("#end-date");
+const hotIntentCycleSelect = document.querySelector("#hot-intent-cycle-select");
+const hotIntentConfirmButton = document.querySelector("#hot-intent-confirm-button");
 const analyzeButton = document.querySelector("#analyze-button");
 const downloadButton = document.querySelector("#download-button");
 const analysisError = document.querySelector("#analysis-error");
@@ -93,6 +107,8 @@ const resultPlaceholder = document.querySelector("#result-placeholder");
 const analysisResults = document.querySelector("#analysis-results");
 const unknownAnalyzeButton = document.querySelector("#unknown-analyze-button");
 const unknownDownloadButton = document.querySelector("#unknown-download-button");
+const unknownCycleSelect = document.querySelector("#unknown-cycle-select");
+const unknownConfirmButton = document.querySelector("#unknown-confirm-button");
 const unknownAnalysisError = document.querySelector("#unknown-analysis-error");
 const unknownResultPlaceholder = document.querySelector("#unknown-result-placeholder");
 const unknownAnalysisResults = document.querySelector("#unknown-analysis-results");
@@ -132,6 +148,8 @@ function navigate(viewName) {
   document.querySelector("#view-weekly-report").classList.toggle("active", isWeeklyReport);
   document.querySelector("#breadcrumb-current").textContent = meta.title;
   document.querySelector("#help-button").hidden = !isHotIntent;
+  if (isHotIntent && !state.cyclesLoaded) loadHotIntentCycles();
+  if (isUnknownQuestion) loadUnknownCycles();
 
   if (window.location.hash !== `#${safeView}`) {
     history.replaceState(null, "", `#${safeView}`);
@@ -147,6 +165,12 @@ function formatSize(bytes) {
 
 function formatNumber(value) {
   return Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[character]);
 }
 
 function showToast(message) {
@@ -179,6 +203,135 @@ function setWorkflow(stage) {
   });
 }
 
+function cycleKey(cycle) {
+  return `${cycle.client}\u0000${cycle.start_date}\u0000${cycle.end_date}`;
+}
+
+function cycleOptionLabel(cycle) {
+  const suffix = cycle.hot_intent_status === "confirmed" ? "热门意图已确认"
+    : cycle.hot_intent_status === "draft" ? "热门意图待确认" : "热门意图尚未分析";
+  return `${cycle.client}｜${cycle.display_text}｜基础数据已确认｜${suffix}`;
+}
+
+function renderCycleSelection() {
+  const cycle = state.selectedCycle;
+  const summary = document.querySelector("#hot-intent-cycle-summary");
+  if (!cycle) {
+    summary.dataset.status = "empty";
+    summary.querySelector("span").textContent = "没有可用报告周期";
+    summary.querySelector("strong").textContent = "请先完成并确认数据清洗";
+    summary.querySelector("small").textContent = "";
+    summary.querySelector("em").textContent = "热门意图：尚未分析";
+    startDate.value = "";
+    endDate.value = "";
+    return;
+  }
+  summary.dataset.status = "confirmed";
+  summary.querySelector("span").textContent = `客户：${cycle.client}`;
+  summary.querySelector("strong").textContent = "基础数据：✓ 已确认";
+  summary.querySelector("small").textContent = cycle.display_text;
+  summary.querySelector("em").textContent = cycle.hot_intent_status === "confirmed"
+    ? "热门意图：已确认" : cycle.hot_intent_status === "draft" ? "热门意图：待确认" : "热门意图：尚未分析";
+  startDate.value = cycle.start_date;
+  endDate.value = cycle.end_date;
+}
+
+function renderHotIntentReview(binding) {
+  const status = binding?.status || "missing";
+  state.hotIntentStatus = status;
+  state.confirmedAt = binding?.confirmed_at || null;
+  const bar = document.querySelector("#hot-intent-review-bar");
+  bar.dataset.status = status;
+  document.querySelector("#hot-intent-review-status").textContent = status === "confirmed"
+    ? "热门意图结果已确认"
+    : status === "draft" ? "热门意图结果待确认" : "尚未分析";
+  const cycle = state.selectedCycle;
+  document.querySelector("#hot-intent-review-cycle").textContent = cycle
+    ? `${cycle.client}｜${cycle.display_text}` : "请选择报告周期";
+  document.querySelector("#hot-intent-confirmed-at").textContent = state.confirmedAt
+    ? `确认时间：${state.confirmedAt}` : "确认时间：待确认";
+  hotIntentConfirmButton.disabled = status !== "draft" || state.isAnalyzing;
+  hotIntentConfirmButton.querySelector("span").textContent = status === "confirmed"
+    ? "已确认" : "确认热门意图结果";
+  if (cycle) {
+    cycle.hot_intent_status = status;
+    const option = Array.from(hotIntentCycleSelect.options).find((item) => item.value === cycleKey(cycle));
+    if (option) option.textContent = cycleOptionLabel(cycle);
+    renderCycleSelection();
+  }
+  if (status === "confirmed") setWorkflow(4);
+}
+
+async function loadSelectedHotIntentResult() {
+  const cycle = state.selectedCycle;
+  if (!cycle) return;
+  try {
+    const response = await fetch(
+      `/api/v1/hot-intent/cycle/${encodeURIComponent(cycle.client)}/${cycle.start_date}/${cycle.end_date}`,
+    );
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    if (payload.status === "missing") {
+      renderHotIntentReview(payload.cycle_binding);
+      return;
+    }
+    state.analysisId = null;
+    state.downloadUrl = null;
+    state.downloadName = null;
+    renderResults(payload);
+    renderHotIntentReview(payload.cycle_binding);
+    downloadButton.disabled = true;
+    document.querySelector("#download-description").textContent = "已保存结果可直接审核确认；如需Excel，请重新运行本期分析后导出。";
+    if (payload.status !== "confirmed") setWorkflow(3);
+  } catch (error) {
+    showError(/fetch/i.test(error.message) ? "无法读取报告周期状态，请确认服务正在运行。" : error.message);
+  }
+}
+
+async function selectHotIntentCycle(value) {
+  const selected = state.cycles.find((cycle) => cycleKey(cycle) === value) || null;
+  state.selectedCycle = selected;
+  resetResults();
+  renderCycleSelection();
+  renderHotIntentReview(selected ? {
+    status: selected.hot_intent_status,
+    confirmed_at: null,
+  } : null);
+  hideError();
+  updateReadiness();
+  if (selected) await loadSelectedHotIntentResult();
+}
+
+async function loadHotIntentCycles() {
+  hotIntentCycleSelect.disabled = true;
+  hotIntentCycleSelect.innerHTML = '<option value="">正在读取可用周期…</option>';
+  try {
+    const response = await fetch("/api/v1/hot-intent/report-cycles");
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    state.cycles = payload.cycles || [];
+    state.cyclesLoaded = true;
+    hotIntentCycleSelect.replaceChildren();
+    if (!state.cycles.length) {
+      hotIntentCycleSelect.appendChild(new Option("暂无基础数据已确认的周期", ""));
+      await selectHotIntentCycle("");
+      return;
+    }
+    state.cycles.forEach((cycle) => hotIntentCycleSelect.appendChild(
+      new Option(cycleOptionLabel(cycle), cycleKey(cycle)),
+    ));
+    hotIntentCycleSelect.value = cycleKey(state.cycles[0]);
+    await selectHotIntentCycle(hotIntentCycleSelect.value);
+  } catch (error) {
+    state.cyclesLoaded = false;
+    hotIntentCycleSelect.innerHTML = '<option value="">周期读取失败</option>';
+    showError(/fetch/i.test(error.message) ? "无法读取报告周期，请确认服务正在运行。" : error.message);
+  } finally {
+    hotIntentCycleSelect.disabled = false;
+    updateReadiness();
+  }
+}
+
 function resetResults() {
   state.analysisId = null;
   state.downloadUrl = null;
@@ -188,8 +341,9 @@ function resetResults() {
   resultPlaceholder.hidden = false;
   resultPlaceholder.classList.remove("analyzing");
   document.querySelector("#empty-title").textContent = "结果区等待数据";
-  document.querySelector("#empty-copy").textContent = "上传两期Excel、填写报告周期并运行分析后，结果将在此呈现。";
+  document.querySelector("#empty-copy").textContent = "选择已确认报告周期、上传两期Excel并运行分析后，结果将在此呈现。";
   document.querySelector("#result-description").textContent = "运行分析后，这里将展示核心指标和本周Top20";
+  document.querySelector("#download-description").textContent = "Excel仅用于留档和人工复核；不下载也可确认并保存结果。";
   setWorkflow(1);
 }
 
@@ -237,37 +391,33 @@ function setRequirement(name, complete, pendingText, completeText) {
 }
 
 function getReadiness() {
-  const hasStart = Boolean(startDate.value);
-  const hasEnd = Boolean(endDate.value);
-  const dateOrderValid = !hasStart || !hasEnd || startDate.value <= endDate.value;
+  const periodReady = Boolean(state.selectedCycle && startDate.value && endDate.value);
   return {
-    hasStart,
-    hasEnd,
-    periodReady: hasStart && hasEnd && dateOrderValid,
-    dateOrderValid,
-    allReady: Boolean(state.current && state.previous && hasStart && hasEnd && dateOrderValid),
+    periodReady,
+    dateOrderValid: true,
+    allReady: Boolean(state.current && state.previous && periodReady),
   };
 }
 
 function syncDateError() {
-  if (!getReadiness().dateOrderValid) showError("开始日期不能晚于结束日期。");
+  if (!state.selectedCycle) showError("请选择基础数据已经确认的报告周期。");
   else hideError();
 }
 
 function updateReadiness() {
   const readiness = getReadiness();
-  const inputCount = Number(Boolean(state.current)) + Number(Boolean(state.previous)) + Number(readiness.hasStart) + Number(readiness.hasEnd);
+  const inputCount = Number(Boolean(state.current)) + Number(Boolean(state.previous)) + Number(readiness.periodReady);
   const readinessCount = 1 + Number(Boolean(state.current)) + Number(Boolean(state.previous)) + Number(readiness.periodReady);
   const percent = readinessCount * 25;
 
-  document.querySelector("#file-readiness").innerHTML = `<span>${inputCount} / 4</span> 项输入已完成`;
+  document.querySelector("#file-readiness").innerHTML = `<span>${inputCount} / 3</span> 项输入已完成`;
   document.querySelector("#score-value").textContent = String(percent);
   document.querySelector("#score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
   document.querySelector("#readiness-title").textContent = readiness.allReady ? "可以开始分析" : "处理规则已就绪";
-  document.querySelector("#readiness-copy").textContent = readiness.allReady ? "所有必要输入均已完成" : "请补充两份文件和报告周期";
+  document.querySelector("#readiness-copy").textContent = readiness.allReady ? "文件和报告周期均已准备" : "请选择已确认周期并补充两份文件";
   setRequirement("current", Boolean(state.current), "待上传", "已选择");
   setRequirement("previous", Boolean(state.previous), "待上传", "已选择");
-  setRequirement("period", readiness.periodReady, readiness.dateOrderValid ? "待填写" : "日期有误", "已填写");
+  setRequirement("period", readiness.periodReady, "待选择", "基础数据已确认");
   setRequirement("rules", true, "待配置", "已配置");
 
   analyzeButton.disabled = !readiness.allReady || state.isAnalyzing;
@@ -282,9 +432,10 @@ function setAnalyzing(isAnalyzing) {
   state.isAnalyzing = isAnalyzing;
   analyzeButton.setAttribute("aria-busy", String(isAnalyzing));
   analyzeButton.classList.toggle("loading", isAnalyzing);
-  document.querySelectorAll("#view-hot-intent .dropzone input, #view-hot-intent .remove-file, #view-hot-intent .period-fields input").forEach((element) => {
+  document.querySelectorAll("#view-hot-intent .dropzone input, #view-hot-intent .remove-file, #hot-intent-cycle-select").forEach((element) => {
     element.disabled = isAnalyzing;
   });
+  hotIntentConfirmButton.disabled = isAnalyzing || state.hotIntentStatus !== "draft";
   updateReadiness();
 }
 
@@ -369,7 +520,7 @@ function renderResults(payload) {
   document.querySelector("#ranking-description").textContent = displayedCount
     ? `页面展示本周期排名前${displayedCount}的重点意图，完整结果共${formatNumber(totalCount)}条，支持下载Excel查看全部明细。`
     : "本周期暂无有效意图，支持下载Excel查看完整结果。";
-  document.querySelector("#download-description").textContent = `Excel包含本周期全部${formatNumber(totalCount)}条有效意图及排名变化。`;
+  document.querySelector("#download-description").textContent = `Excel包含本周期全部${formatNumber(totalCount)}条有效意图，仅用于导出、留档和人工复核。`;
   renderSummary(payload);
 
   const tableBody = document.querySelector("#result-table-body");
@@ -399,7 +550,7 @@ function renderResults(payload) {
   resultPlaceholder.classList.remove("analyzing");
   analysisResults.hidden = false;
   document.querySelector("#result-description").textContent = `分析完成 · 已展示本周前${displayedCount}名`;
-  downloadButton.disabled = false;
+  downloadButton.disabled = !state.downloadUrl;
 }
 
 async function responseMessage(response) {
@@ -432,7 +583,7 @@ async function unknownResponseMessage(response) {
 async function runAnalysis() {
   const readiness = getReadiness();
   if (!readiness.allReady || state.isAnalyzing) {
-    showError(readiness.dateOrderValid ? "请先上传两份Excel并填写完整报告周期。" : "开始日期不能晚于结束日期。");
+    showError("请先选择基础数据已确认的报告周期并上传两份Excel。");
     return;
   }
 
@@ -447,6 +598,7 @@ async function runAnalysis() {
   formData.append("previous_file", state.previous);
   formData.append("start_date", startDate.value);
   formData.append("end_date", endDate.value);
+  formData.append("client", state.selectedCycle.client);
 
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 120000);
@@ -463,8 +615,9 @@ async function runAnalysis() {
     state.downloadUrl = payload.download_url;
     state.downloadName = payload.file_name;
     renderResults(payload);
+    renderHotIntentReview(payload.cycle_binding);
     setWorkflow(3);
-    showToast("分析完成，Excel已生成。可在结果区下载。");
+    showToast("分析完成并保存为待确认，请核对结果。Excel可按需导出留档。");
   } catch (error) {
     const message = error.name === "AbortError"
       ? "分析等待时间过长，请检查文件大小后重试。"
@@ -481,6 +634,33 @@ async function runAnalysis() {
   } finally {
     window.clearTimeout(timeoutId);
     setAnalyzing(false);
+  }
+}
+
+async function confirmHotIntentResult() {
+  if (!state.selectedCycle || state.hotIntentStatus !== "draft" || state.isAnalyzing) return;
+  hotIntentConfirmButton.disabled = true;
+  hotIntentConfirmButton.querySelector("span").textContent = "正在确认…";
+  hideError();
+  try {
+    const cycle = state.selectedCycle;
+    const response = await fetch("/api/v1/hot-intent/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client: cycle.client,
+        start_date: cycle.start_date,
+        end_date: cycle.end_date,
+      }),
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    renderHotIntentReview(payload.cycle_binding);
+    state.selectedCycle.hot_intent_status = "confirmed";
+    showToast("热门意图结果已确认，可供后续报告流程读取。");
+  } catch (error) {
+    showError(/fetch/i.test(error.message) ? "无法连接本地确认服务，请确认服务正在运行。" : error.message);
+    renderHotIntentReview({ status: "draft", confirmed_at: null });
   }
 }
 
@@ -515,7 +695,6 @@ async function downloadResult() {
     link.click();
     link.remove();
     URL.revokeObjectURL(objectUrl);
-    setWorkflow(4);
     showToast("Excel下载已开始。");
   } catch (error) {
     const message = /fetch/i.test(error.message) ? "无法连接本地下载服务，请确认服务正在运行。" : error.message;
@@ -537,10 +716,154 @@ function hideUnknownError() {
   unknownAnalysisError.textContent = "";
 }
 
+function renderUnknownCycleSelection() {
+  const cycle = unknownState.selectedCycle;
+  const summary = document.querySelector("#unknown-cycle-summary");
+  if (!cycle) {
+    summary.dataset.status = "empty";
+    summary.querySelector("span").textContent = "没有可用报告周期";
+    summary.querySelector("strong").textContent = "请先完成并确认数据清洗";
+    summary.querySelector("small").textContent = "";
+    summary.querySelector("em").textContent = "热门意图：—｜未知问题：尚未分析";
+    return;
+  }
+  summary.dataset.status = "confirmed";
+  summary.querySelector("span").textContent = `客户：${cycle.client}`;
+  summary.querySelector("strong").textContent = "数据清洗：✓ 已确认";
+  summary.querySelector("small").textContent = cycle.display_text;
+  summary.querySelector("em").textContent = `热门意图：${moduleStatusLabel(cycle.hot_intent_status)}｜未知问题：${moduleStatusLabel(cycle.unknown_issue_status)}`;
+}
+
+function moduleStatusLabel(status) {
+  return status === "confirmed" ? "已确认" : status === "draft" ? "待确认" : "尚未完成";
+}
+
+function unknownCycleLabel(cycle) {
+  const status = cycle.unknown_issue_status === "confirmed" ? "未知问题已确认"
+    : cycle.unknown_issue_status === "draft" ? "未知问题待审核" : "未知问题尚未分析";
+  return `${cycle.client}｜${cycle.display_text}｜基础数据已确认｜${status}`;
+}
+
+function updateUnknownReviewReadiness() {
+  const selects = Array.from(document.querySelectorAll("[data-unknown-review-decision]"));
+  const reviewed = selects.filter((select) => select.value === "keep" || select.value === "reject").length;
+  document.querySelector("#unknown-review-count").textContent = `${reviewed} / ${selects.length} 已审核`;
+  unknownConfirmButton.disabled = unknownState.status !== "draft" || reviewed !== selects.length || unknownState.isAnalyzing;
+}
+
+function renderUnknownReview(payload) {
+  unknownState.status = payload.cycle_binding?.status || payload.status || "missing";
+  unknownState.confirmedAt = payload.cycle_binding?.confirmed_at || null;
+  unknownState.candidates = payload.new_faq_candidates || [];
+  unknownState.candidateReviews = payload.candidate_reviews;
+  const reviews = new Map((unknownState.candidateReviews || []).map((item) => [item.issueId, item]));
+  const list = document.querySelector("#unknown-review-list");
+  list.replaceChildren();
+  if (!unknownState.candidates.length) {
+    const empty = document.createElement("p");
+    empty.className = "unknown-review-empty";
+    empty.textContent = "本期暂无候选新增问题，可直接确认。";
+    list.appendChild(empty);
+  }
+  unknownState.candidates.forEach((candidate) => {
+    const saved = reviews.get(candidate.issue_id);
+    const item = document.createElement("article");
+    item.className = "unknown-review-item";
+    item.dataset.issueId = candidate.issue_id;
+    item.innerHTML = `<div class="unknown-review-evidence"><b>${escapeHtml(candidate.standard_question)}</b><span>${escapeHtml(candidate.category || "未分类")}｜${formatNumber(candidate.inquiry_count)}次</span><p>${escapeHtml(candidate.reason || candidate.recommendation || "AI建议新增FAQ")}</p></div><label><span>审核决定</span><select data-unknown-review-decision><option value="">请选择</option><option value="keep">保留</option><option value="reject">不保留</option></select></label><label class="unknown-final-question"><span>最终问题文本</span><input data-unknown-final-question type="text" maxlength="500" value="${escapeHtml(saved?.questionText || candidate.standard_question)}" /></label>`;
+    const select = item.querySelector("[data-unknown-review-decision]");
+    if (saved) select.value = saved.retained ? "keep" : "reject";
+    select.disabled = unknownState.status === "confirmed";
+    item.querySelector("[data-unknown-final-question]").disabled = unknownState.status === "confirmed";
+    select.addEventListener("change", updateUnknownReviewReadiness);
+    list.appendChild(item);
+  });
+  const confirmed = unknownState.status === "confirmed";
+  document.querySelector("#unknown-review-title").textContent = confirmed
+    ? "未知问题结果已确认" : "未知问题分析结果待确认";
+  const cycle = unknownState.selectedCycle;
+  const count = payload.cycle_binding?.final_new_question_count;
+  document.querySelector("#unknown-review-cycle").textContent = cycle
+    ? `${cycle.client}｜${cycle.display_text}${confirmed ? `｜最终新增${formatNumber(count || 0)}项` : ""}`
+    : "请选择报告周期";
+  document.querySelector("#unknown-confirmed-at").textContent = unknownState.confirmedAt
+    ? `确认时间：${unknownState.confirmedAt}` : "确认时间：待确认";
+  unknownConfirmButton.querySelector("span").textContent = confirmed ? "已确认" : "确认本期新增问题";
+  if (cycle) {
+    cycle.unknown_issue_status = unknownState.status;
+    const option = Array.from(unknownCycleSelect.options).find((entry) => entry.value === cycleKey(cycle));
+    if (option) option.textContent = unknownCycleLabel(cycle);
+    renderUnknownCycleSelection();
+  }
+  updateUnknownReviewReadiness();
+}
+
+async function loadSelectedUnknownResult() {
+  const cycle = unknownState.selectedCycle;
+  if (!cycle) return;
+  try {
+    const response = await fetch(`/api/v1/unknown-issue/cycle/${encodeURIComponent(cycle.client)}/${cycle.start_date}/${cycle.end_date}`);
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    if (payload.status === "missing") {
+      unknownState.status = "missing";
+      return;
+    }
+    unknownState.analysisId = null;
+    unknownState.downloadUrl = null;
+    unknownState.downloadName = null;
+    renderUnknownResults(payload);
+    renderUnknownReview(payload);
+    unknownDownloadButton.disabled = true;
+  } catch (error) {
+    showUnknownError(/fetch/i.test(error.message) ? "无法读取报告周期状态，请确认服务正在运行。" : error.message);
+  }
+}
+
+async function selectUnknownCycle(value) {
+  unknownState.selectedCycle = unknownState.cycles.find((cycle) => cycleKey(cycle) === value) || null;
+  resetUnknownResults();
+  renderUnknownCycleSelection();
+  updateUnknownReadiness();
+  if (unknownState.selectedCycle) await loadSelectedUnknownResult();
+}
+
+async function loadUnknownCycles() {
+  unknownCycleSelect.disabled = true;
+  unknownCycleSelect.innerHTML = '<option value="">正在读取可用周期…</option>';
+  try {
+    const response = await fetch("/api/v1/unknown-issue/report-cycles");
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    unknownState.cycles = payload.cycles || [];
+    unknownState.cyclesLoaded = true;
+    unknownCycleSelect.replaceChildren();
+    if (!unknownState.cycles.length) {
+      unknownCycleSelect.appendChild(new Option("暂无基础数据已确认的周期", ""));
+      await selectUnknownCycle("");
+      return;
+    }
+    unknownState.cycles.forEach((cycle) => unknownCycleSelect.appendChild(new Option(unknownCycleLabel(cycle), cycleKey(cycle))));
+    unknownCycleSelect.value = cycleKey(unknownState.cycles[0]);
+    await selectUnknownCycle(unknownCycleSelect.value);
+  } catch (error) {
+    unknownState.cyclesLoaded = false;
+    unknownCycleSelect.innerHTML = '<option value="">周期读取失败</option>';
+    showUnknownError(/fetch/i.test(error.message) ? "无法读取报告周期，请确认服务正在运行。" : error.message);
+  } finally {
+    unknownCycleSelect.disabled = false;
+    updateUnknownReadiness();
+  }
+}
+
 function resetUnknownResults() {
   unknownState.analysisId = null;
   unknownState.downloadUrl = null;
   unknownState.downloadName = null;
+  unknownState.status = "missing";
+  unknownState.confirmedAt = null;
+  unknownState.candidates = [];
+  unknownState.candidateReviews = null;
   unknownDownloadButton.disabled = true;
   unknownAnalysisResults.hidden = true;
   unknownResultPlaceholder.hidden = false;
@@ -548,6 +871,9 @@ function resetUnknownResults() {
   document.querySelector("#unknown-empty-title").textContent = "结果区等待数据";
   document.querySelector("#unknown-empty-copy").textContent = "上传两个Excel并开始分析后，结果将在三个分类中呈现。";
   document.querySelector("#unknown-result-description").textContent = "运行分析后，可按结果类型查看并下载完整Excel";
+  document.querySelector("#unknown-review-list").replaceChildren();
+  document.querySelector("#unknown-review-count").textContent = "0 / 0 已审核";
+  unknownConfirmButton.disabled = true;
 }
 
 function setUnknownFile(kind, file) {
@@ -595,15 +921,16 @@ function setUnknownRequirement(name, complete) {
 
 function updateUnknownReadiness() {
   const selectedCount = Number(Boolean(unknownState.unknown)) + Number(Boolean(unknownState.knowledge));
-  const readyCount = selectedCount + 1;
-  const percent = Math.round((readyCount / 3) * 100);
-  const allReady = selectedCount === 2;
+  const cycleReady = Boolean(unknownState.selectedCycle);
+  const readyCount = selectedCount + Number(cycleReady) + 1;
+  const percent = Math.round((readyCount / 4) * 100);
+  const allReady = selectedCount === 2 && cycleReady;
 
   document.querySelector("#unknown-file-readiness").innerHTML = `<span>${selectedCount} / 2</span> 项文件已选择`;
   document.querySelector("#unknown-score-value").textContent = String(percent);
   document.querySelector("#unknown-score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
   document.querySelector("#unknown-readiness-title").textContent = allReady ? "可以开始分析" : "分析规则已就绪";
-  document.querySelector("#unknown-readiness-copy").textContent = allReady ? "两个分析文件均已选择" : "请补充两份分析文件";
+  document.querySelector("#unknown-readiness-copy").textContent = allReady ? "报告周期和两个分析文件均已准备" : "请选择报告周期并补充两份分析文件";
   setUnknownRequirement("unknown", Boolean(unknownState.unknown));
   setUnknownRequirement("knowledge", Boolean(unknownState.knowledge));
 
@@ -622,6 +949,8 @@ function setUnknownAnalyzing(isAnalyzing) {
   document.querySelectorAll("#view-unknown-question .unknown-dropzone input, #view-unknown-question .remove-file").forEach((element) => {
     element.disabled = isAnalyzing;
   });
+  unknownCycleSelect.disabled = isAnalyzing;
+  unknownConfirmButton.disabled = isAnalyzing || unknownState.status !== "draft";
   updateUnknownReadiness();
 }
 
@@ -722,8 +1051,8 @@ function renderUnknownResults(payload) {
 }
 
 async function runUnknownAnalysis() {
-  if (!unknownState.unknown || !unknownState.knowledge || unknownState.isAnalyzing) {
-    showUnknownError("请先选择未知问题Excel和AI知识库Excel。");
+  if (!unknownState.selectedCycle || !unknownState.unknown || !unknownState.knowledge || unknownState.isAnalyzing) {
+    showUnknownError("请先选择基础数据已确认的报告周期、未知问题Excel和AI知识库Excel。");
     return;
   }
 
@@ -740,6 +1069,9 @@ async function runUnknownAnalysis() {
   const formData = new FormData();
   formData.append("unknown_file", unknownState.unknown);
   formData.append("knowledge_file", unknownState.knowledge);
+  formData.append("client", unknownState.selectedCycle.client);
+  formData.append("start_date", unknownState.selectedCycle.start_date);
+  formData.append("end_date", unknownState.selectedCycle.end_date);
 
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), UNKNOWN_ANALYSIS_TIMEOUT_MS);
@@ -756,7 +1088,8 @@ async function runUnknownAnalysis() {
     unknownState.downloadUrl = payload.download_url;
     unknownState.downloadName = payload.file_name;
     renderUnknownResults(payload);
-    showToast("未知问题分析完成，完整Excel已生成。");
+    renderUnknownReview(payload);
+    showToast("未知问题分析完成并保存为待确认，请逐项审核候选问题。");
   } catch (error) {
     const message = error.name === "AbortError"
       ? "分析等待超过30分钟，后端可能仍在处理。请先查看启动窗口日志，不要立即重复提交。"
@@ -772,6 +1105,44 @@ async function runUnknownAnalysis() {
   } finally {
     window.clearTimeout(timeoutId);
     setUnknownAnalyzing(false);
+  }
+}
+
+async function confirmUnknownResult() {
+  if (!unknownState.selectedCycle || unknownState.status !== "draft" || unknownState.isAnalyzing) return;
+  const items = Array.from(document.querySelectorAll(".unknown-review-item"));
+  const decisions = [];
+  for (const item of items) {
+    const decision = item.querySelector("[data-unknown-review-decision]").value;
+    const questionText = item.querySelector("[data-unknown-final-question]").value.trim();
+    if (!decision) return showUnknownError("请先完成所有候选问题的保留或不保留判断。");
+    if (decision === "keep" && !questionText) return showUnknownError("保留的问题必须填写最终问题文本。");
+    decisions.push({ issueId: item.dataset.issueId, questionText, retained: decision === "keep" });
+  }
+  unknownConfirmButton.disabled = true;
+  unknownConfirmButton.querySelector("span").textContent = "正在确认…";
+  hideUnknownError();
+  const cycle = unknownState.selectedCycle;
+  try {
+    const reviewResponse = await fetch("/api/v1/unknown-issue/review-final-questions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client: cycle.client, start_date: cycle.start_date, end_date: cycle.end_date, decisions }),
+    });
+    if (!reviewResponse.ok) throw new Error(await responseMessage(reviewResponse));
+    const confirmResponse = await fetch("/api/v1/unknown-issue/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client: cycle.client, start_date: cycle.start_date, end_date: cycle.end_date }),
+    });
+    if (!confirmResponse.ok) throw new Error(await responseMessage(confirmResponse));
+    const payload = await confirmResponse.json();
+    renderUnknownResults(payload);
+    renderUnknownReview(payload);
+    showToast(payload.final_new_questions.length ? "本期新增问题已确认并保存。" : "已确认：本期暂无新增问题。");
+  } catch (error) {
+    showUnknownError(/fetch/i.test(error.message) ? "无法连接本地确认服务，请确认服务正在运行。" : error.message);
+    updateUnknownReviewReadiness();
   }
 }
 
@@ -1540,8 +1911,12 @@ function handlePeriodInput() {
 
 analyzeButton.addEventListener("click", runAnalysis);
 downloadButton.addEventListener("click", downloadResult);
+hotIntentCycleSelect.addEventListener("change", () => selectHotIntentCycle(hotIntentCycleSelect.value));
+hotIntentConfirmButton.addEventListener("click", confirmHotIntentResult);
 unknownAnalyzeButton.addEventListener("click", runUnknownAnalysis);
 unknownDownloadButton.addEventListener("click", downloadUnknownResult);
+unknownCycleSelect.addEventListener("change", () => selectUnknownCycle(unknownCycleSelect.value));
+unknownConfirmButton.addEventListener("click", confirmUnknownResult);
 reportGenerateButton.addEventListener("click", runReportGeneration);
 reportOpenButton.addEventListener("click", openReportResult);
 reportDownloadButton.addEventListener("click", downloadReportResult);

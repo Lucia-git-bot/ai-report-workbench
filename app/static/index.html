@@ -201,7 +201,7 @@
               <i></i>
               <div class="workflow-step"><span>3</span><div><b>查看结果</b><small>洞察趋势与变化</small></div></div>
               <i></i>
-              <div class="workflow-step"><span>4</span><div><b>导出报告</b><small>下载结果 Excel</small></div></div>
+              <div class="workflow-step"><span>4</span><div><b>确认保存</b><small>写入本报告周期</small></div></div>
             </section>
 
             <div class="workspace-grid">
@@ -209,6 +209,12 @@
                 <div class="panel-header">
                   <div><span class="step-number">01</span><div><h3>上传对比文件</h3><p>当前支持 .xlsx 文件</p></div></div>
                   <span class="privacy-note"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.3 7 10 4.1-1.7 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>本地处理</span>
+                </div>
+
+                <div class="period-fields cycle-selector-fields unknown-cycle-fields">
+                  <div class="period-copy"><b>绑定报告周期</b><small>仅显示基础数据已经确认的周期</small></div>
+                  <label class="cycle-select-label"><span>报告周期</span><select id="unknown-cycle-select"><option value="">正在读取可用周期…</option></select></label>
+                  <div class="cycle-selection-summary" id="unknown-cycle-summary" data-status="empty"><span>请选择报告周期</span><strong>数据清洗：待选择</strong><small></small><em>热门意图：—｜未知问题：尚未分析</em></div>
                 </div>
 
                 <div class="upload-columns">
@@ -249,11 +255,12 @@
                   </div>
                 </div>
 
-                <div class="period-fields" aria-labelledby="period-title">
-                  <div class="period-copy"><b id="period-title">本期报告周期</b><small>仅用于生成Excel标题，不参与数据计算</small></div>
-                  <label><span>开始日期</span><input type="date" id="start-date" /></label>
-                  <span class="period-separator">至</span>
-                  <label><span>结束日期</span><input type="date" id="end-date" /></label>
+                <div class="period-fields cycle-selector-fields" aria-labelledby="period-title">
+                  <div class="period-copy"><b id="period-title">绑定报告周期</b><small>仅显示基础数据已经确认的周期</small></div>
+                  <label class="cycle-select-label"><span>报告周期</span><select id="hot-intent-cycle-select"><option value="">正在读取可用周期…</option></select></label>
+                  <div class="cycle-selection-summary" id="hot-intent-cycle-summary" data-status="empty"><span>请选择报告周期</span><strong>基础数据：待选择</strong><small></small><em>热门意图：尚未分析</em></div>
+                  <input type="hidden" id="start-date" />
+                  <input type="hidden" id="end-date" />
                 </div>
 
                 <div class="rule-callout ready">
@@ -297,9 +304,13 @@
                   <div class="ghost-stats"><span></span><span></span><span></span></div>
                   <div class="ghost-chart"><i style="height:38%"></i><i style="height:65%"></i><i style="height:48%"></i><i style="height:82%"></i><i style="height:58%"></i><i style="height:72%"></i></div>
                 </div>
-                <div class="empty-message"><span><svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg></span><b id="empty-title">结果区等待数据</b><p id="empty-copy">上传两期Excel、填写报告周期并运行分析后，结果将在此呈现。</p></div>
+                <div class="empty-message"><span><svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg></span><b id="empty-title">结果区等待数据</b><p id="empty-copy">选择已确认报告周期、上传两期Excel并运行分析后，结果将在此呈现。</p></div>
               </div>
               <div class="analysis-results" id="analysis-results" role="region" aria-label="热门意图分析结果" aria-live="polite" hidden>
+                <div class="hot-intent-review-bar" id="hot-intent-review-bar" data-status="missing">
+                  <div><span id="hot-intent-review-status">尚未分析</span><strong id="hot-intent-review-cycle">请选择报告周期</strong><small id="hot-intent-confirmed-at">确认时间：—</small></div>
+                  <button class="primary-button" type="button" id="hot-intent-confirm-button" disabled><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/><circle cx="12" cy="12" r="9"/></svg><span>确认热门意图结果</span></button>
+                </div>
                 <div class="result-metrics">
                   <article><span>清洗后总命中次数</span><strong id="metric-total">—</strong></article>
                   <article><span>有效意图数</span><strong id="metric-count">—</strong></article>
@@ -326,7 +337,7 @@
                   </table>
                 </div>
                 <div class="result-download-bar">
-                  <div><b>下载完整分析结果</b><p id="download-description">Excel包含本周期全部有效意图及排名变化。</p></div>
+                  <div><b>导出完整分析结果</b><p id="download-description">Excel仅用于留档和人工复核；不下载也可确认并保存结果。</p></div>
                   <button class="export-button" type="button" id="download-button" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载 Excel</span></button>
                 </div>
               </div>
@@ -464,6 +475,12 @@
                 <section class="unknown-tab-panel" data-unknown-panel="manual" hidden>
                   <div class="unknown-table-wrap"><table class="unknown-result-table"><thead><tr><th>原始问题</th><th>AI推断问法</th><th>不确定原因</th><th>建议确认点</th></tr></thead><tbody id="unknown-manual-body"></tbody></table></div>
                 </section>
+
+                <section class="unknown-review-section" id="unknown-review-section">
+                  <div class="unknown-review-heading"><div><b id="unknown-review-title">未知问题分析结果待确认</b><p>请逐项选择保留或不保留；保留时可编辑最终问题文本。</p></div><span id="unknown-review-count">0 / 0 已审核</span></div>
+                  <div class="unknown-review-list" id="unknown-review-list"></div>
+                  <div class="unknown-review-footer"><div><strong id="unknown-review-cycle">请选择报告周期</strong><small id="unknown-confirmed-at">确认时间：—</small></div><button class="primary-button" type="button" id="unknown-confirm-button" disabled><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/><circle cx="12" cy="12" r="9"/></svg><span>确认本期新增问题</span></button></div>
+                </section>
               </div>
             </section>
           </section>
@@ -553,7 +570,7 @@
                   </div>
                 </div>
 
-                <label class="report-new-questions" for="report-new-questions">
+                <label class="report-new-questions" for="report-new-questions" hidden aria-hidden="true">
                   <span><b>本期新增问题</b><em>可选</em></span>
                   <textarea id="report-new-questions" rows="4" maxlength="50000" placeholder="每行填写一条；为空时周报显示“暂无新增问题”"></textarea>
                   <small>仅使用这里填写的内容，不会从其他Excel或历史报告中推断。</small>

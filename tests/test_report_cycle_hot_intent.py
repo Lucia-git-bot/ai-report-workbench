@@ -137,14 +137,22 @@ class ReportCycleHotIntentTests(unittest.TestCase):
     def test_module_statuses_report_cleaned_and_hot_intent_independently(self) -> None:
         self.assertEqual(
             self.store.module_statuses(CLIENT, START, END),
-            {"cleanedData": "confirmed", "hotIntent": "missing"},
+            {
+                "cleanedData": "confirmed",
+                "hotIntent": "missing",
+                "unknownIssue": "missing",
+            },
         )
         self._save()
         self.assertEqual(self.store.module_statuses(CLIENT, START, END)["hotIntent"], "draft")
         confirm_hot_intent(CLIENT, START, END, store=self.store)
         self.assertEqual(
             self.store.module_statuses(CLIENT, START, END),
-            {"cleanedData": "confirmed", "hotIntent": "confirmed"},
+            {
+                "cleanedData": "confirmed",
+                "hotIntent": "confirmed",
+                "unknownIssue": "missing",
+            },
         )
 
 

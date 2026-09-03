@@ -5,13 +5,15 @@ import os
 import shutil
 import tempfile
 import time
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Mapping
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.services.unknown_issue_processor import (
@@ -26,6 +28,20 @@ from app.services.unknown_issue_ai_provider import (
     OpenAIUnknownIssueAIProvider,
 )
 from app.services.unknown_issue_demo_provider import DemoUnknownIssueAIProvider
+from app.services.report_cycle_unknown_issue import (
+    confirm_unknown_issue,
+    load_unknown_issue,
+    save_unknown_issue_draft,
+    update_final_new_questions,
+)
+from app.services.report_cycle_store import (
+    ReportCycleArtifactRecord,
+    ReportCycleIntegrityError,
+    ReportCycleNotConfirmedError,
+    ReportCycleNotFoundError,
+    ReportCycleStore,
+    ReportCycleStoreError,
+)
 from scripts.generate_unknown_issue_report import (
     ReplayAIProvider,
     export_unknown_issue_excel,
@@ -45,10 +61,30 @@ XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 _TEMP_DIRECTORY = tempfile.TemporaryDirectory(prefix="ai-report-unknown-issue-")
 _TEMP_ROOT = Path(_TEMP_DIRECTORY.name)
 _RESULT_FILES: dict[str, Path] = {}
+cycle_store = ReportCycleStore()
 
 
 class UploadRequestError(Exception):
     """可直接显示给用户的上传请求错误。"""
+
+
+class FinalQuestionDecision(BaseModel):
+    issueId: str
+    questionText: str
+    retained: bool
+
+
+class ReviewUnknownIssueRequest(BaseModel):
+    client: str
+    start_date: date
+    end_date: date
+    decisions: list[FinalQuestionDecision]
+
+
+class ConfirmUnknownIssueRequest(BaseModel):
+    client: str
+    start_date: date
+    end_date: date
 
 
 def _remove_result(analysis_id: str, output_path: Path) -> None:
@@ -159,13 +195,35 @@ def _knowledge_question(candidate) -> str:
     return candidate.knowledge_item.question
 
 
-def _analysis_response(analysis_id: str, analysis: UnknownIssueAnalysis) -> dict[str, object]:
+def _cycle_binding(record: ReportCycleArtifactRecord) -> dict[str, object]:
+    period = record.data["reportPeriod"]
+    final_questions = record.data["unknownIssues"].get("finalNewQuestions")
+    return {
+        "client": record.data["client"],
+        "start_date": period["startDate"],
+        "end_date": period["endDate"],
+        "display_text": period["displayText"],
+        "status": record.status,
+        "confirmed_at": record.metadata["confirmedAt"],
+        "final_new_question_count": (
+            len(final_questions) if isinstance(final_questions, list) else None
+        ),
+    }
+
+
+def _analysis_response(
+    analysis_id: str,
+    analysis: UnknownIssueAnalysis,
+    *,
+    cycle_result: ReportCycleArtifactRecord | None = None,
+) -> dict[str, object]:
     new_faq_candidates = []
     for item in analysis.final_new_faq_candidates:
         match = item.match
         primary = match.primary_candidate
         new_faq_candidates.append(
             {
+                "issue_id": match.issue.issue_id,
                 "standard_question": match.issue.standard_question,
                 "category": match.issue.category,
                 "original_questions": _original_questions(match.issue),
@@ -204,7 +262,7 @@ def _analysis_response(analysis_id: str, analysis: UnknownIssueAnalysis) -> dict
             }
         )
 
-    return {
+    response: dict[str, object] = {
         "status": "completed",
         "message": "分析完成",
         "analysis_id": analysis_id,
@@ -220,12 +278,189 @@ def _analysis_response(analysis_id: str, analysis: UnknownIssueAnalysis) -> dict
         "covered_faqs": covered_faqs,
         "manual_review": manual_review,
     }
+    if cycle_result is not None:
+        response["cycle_binding"] = _cycle_binding(cycle_result)
+        response["candidate_reviews"] = cycle_result.data["unknownIssues"].get(
+            "candidateReviews"
+        )
+        response["final_new_questions"] = cycle_result.data["unknownIssues"].get(
+            "finalNewQuestions"
+        )
+    return response
+
+
+def _stored_analysis_response(record: ReportCycleArtifactRecord) -> dict[str, object]:
+    unknown = record.data["unknownIssues"]
+    groups = {
+        item["issueId"]: item for item in unknown["classification"]["allGroups"]
+    }
+    new_candidates = []
+    for item in unknown["finalNewFaqCandidates"]:
+        group = groups[item["issueId"]]
+        new_candidates.append({
+            "issue_id": item["issueId"],
+            "standard_question": item["standardQuestion"],
+            "category": item["category"],
+            "original_questions": [row["question"] for row in group["sourceRows"]],
+            "inquiry_count": group["mergedInquiryCount"],
+            "recommendation": "建议新增FAQ",
+            "reason": item["reason"],
+        })
+    covered = []
+    for match in unknown["knowledgeMatches"]:
+        if match["classification"] != MatchClassification.MATCHED.value:
+            continue
+        group = groups[match["issueId"]]
+        primary = match["candidates"][0]
+        knowledge_item = primary.get("knowledgeItem") or {}
+        covered.append({
+            "standard_question": group["standardQuestion"],
+            "matched_knowledge_question": knowledge_item.get("question", ""),
+            "match_rate": primary["matchRate"],
+            "reason": primary["reason"],
+            "recommendation": match["recommendedAction"],
+        })
+    manual = []
+    for item in unknown["manualReview"]:
+        group = groups[item["issueId"]]
+        possible = item.get("possibleMatch") or {}
+        knowledge_item = possible.get("knowledgeItem") or {}
+        manual.append({
+            "original_questions": [row["question"] for row in group["sourceRows"]],
+            "standard_question": group["standardQuestion"],
+            "uncertain_reason": item["uncertainReason"],
+            "confirmation_point": item["confirmationPoint"],
+            "possible_match": knowledge_item.get("question", ""),
+            "match_rate": item["matchRate"],
+            "source": item["source"],
+        })
+    return {
+        "status": record.status,
+        "message": "已读取本周期未知问题结果。",
+        "summary": {
+            "new_faq_count": len(new_candidates),
+            "covered_count": len(covered),
+            "manual_review_count": len(manual),
+            "high_frequency_count": len(
+                unknown["classification"]["highFrequencyIssueIds"]
+            ),
+        },
+        "new_faq_candidates": new_candidates,
+        "covered_faqs": covered,
+        "manual_review": manual,
+        "candidate_reviews": unknown.get("candidateReviews"),
+        "final_new_questions": unknown.get("finalNewQuestions"),
+        "cycle_binding": _cycle_binding(record),
+    }
+
+
+@router.get("/report-cycles")
+async def report_cycles() -> dict[str, Any]:
+    try:
+        cycles = []
+        for cycle in cycle_store.list_cycles(require_confirmed=True):
+            cleaned = cycle.cleaned_data
+            period = cleaned["reportPeriod"]
+            statuses = cycle_store.module_statuses(
+                cleaned["client"],
+                date.fromisoformat(period["startDate"]),
+                date.fromisoformat(period["endDate"]),
+            )
+            cycles.append({
+                "client": cleaned["client"],
+                "start_date": period["startDate"],
+                "end_date": period["endDate"],
+                "display_text": period["displayText"],
+                "cleaned_data_status": statuses["cleanedData"],
+                "hot_intent_status": statuses["hotIntent"],
+                "unknown_issue_status": statuses["unknownIssue"],
+            })
+        return {"cycles": cycles}
+    except ReportCycleStoreError:
+        logger.exception("未知问题报告周期列表读取失败")
+        raise _request_error("CYCLE_LIST_FAILED", "报告周期列表读取失败，请稍后重试。", 500) from None
+
+
+@router.get("/cycle/{client}/{start_date}/{end_date}")
+async def cycle_result(client: str, start_date: date, end_date: date) -> dict[str, object]:
+    try:
+        cycle_store.load_cycle(client, start_date, end_date, require_confirmed=True)
+        try:
+            record = load_unknown_issue(
+                client, start_date, end_date, store=cycle_store, require_confirmed=False
+            )
+        except ReportCycleNotFoundError:
+            return {
+                "status": "missing",
+                "message": "该报告周期尚未分析未知问题。",
+                "cycle_binding": {
+                    "client": client,
+                    "start_date": start_date.isoformat(),
+                    "end_date": end_date.isoformat(),
+                    "status": "missing",
+                    "confirmed_at": None,
+                    "final_new_question_count": None,
+                },
+            }
+        return _stored_analysis_response(record)
+    except ReportCycleNotConfirmedError:
+        raise _request_error("CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。", 409) from None
+    except ReportCycleNotFoundError:
+        raise _request_error("CYCLE_NOT_FOUND", "未找到指定的报告周期。", 404) from None
+    except ReportCycleStoreError:
+        logger.exception("未知问题周期结果读取失败")
+        raise _request_error("CYCLE_READ_FAILED", "未知问题周期结果读取失败，请稍后重试。", 500) from None
+
+
+@router.post("/review-final-questions")
+async def review_final_questions(request: ReviewUnknownIssueRequest) -> dict[str, object]:
+    try:
+        record = update_final_new_questions(
+            request.client,
+            request.start_date,
+            request.end_date,
+            [item.model_dump() for item in request.decisions],
+            store=cycle_store,
+        )
+        return _stored_analysis_response(record)
+    except ReportCycleNotFoundError:
+        raise _request_error("RESULT_NOT_FOUND", "未找到该周期的未知问题待审核结果。", 404) from None
+    except ReportCycleNotConfirmedError:
+        raise _request_error("CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。", 409) from None
+    except ReportCycleIntegrityError as exc:
+        raise _request_error("REVIEW_INVALID", str(exc), 409) from None
+    except ReportCycleStoreError:
+        logger.exception("未知问题人工审核结果保存失败")
+        raise _request_error("REVIEW_SAVE_FAILED", "人工审核结果保存失败，请稍后重试。", 500) from None
+
+
+@router.post("/confirm")
+async def confirm_cycle_result(request: ConfirmUnknownIssueRequest) -> dict[str, object]:
+    try:
+        record = confirm_unknown_issue(
+            request.client, request.start_date, request.end_date, store=cycle_store
+        )
+        response = _stored_analysis_response(record)
+        response["message"] = "未知问题及本期新增问题已确认。"
+        return response
+    except ReportCycleNotFoundError:
+        raise _request_error("RESULT_NOT_FOUND", "未找到该周期的未知问题待确认结果。", 404) from None
+    except ReportCycleNotConfirmedError:
+        raise _request_error("CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。", 409) from None
+    except ReportCycleIntegrityError as exc:
+        raise _request_error("RESULT_NOT_READY", str(exc), 409) from None
+    except ReportCycleStoreError:
+        logger.exception("未知问题结果确认失败")
+        raise _request_error("CONFIRM_FAILED", "未知问题结果确认失败，请稍后重试。", 500) from None
 
 
 @router.post("/analyze")
 async def analyze(
     unknown_file: Annotated[UploadFile | None, File(description="未知问题 Excel")] = None,
     knowledge_file: Annotated[UploadFile | None, File(description="AI 知识库 Excel")] = None,
+    client: Annotated[str | None, Form(description="绑定的报告周期客户")] = None,
+    start_date: Annotated[str | None, Form(description="报告周期开始日期")] = None,
+    end_date: Annotated[str | None, Form(description="报告周期结束日期")] = None,
 ) -> dict[str, object]:
     started_at = time.perf_counter()
     analysis_id: str | None = None
@@ -235,6 +470,18 @@ async def analyze(
         _cleanup_results()
         unknown_upload = _validate_upload(unknown_file, "未知问题")
         knowledge_upload = _validate_upload(knowledge_file, "AI知识库")
+        binding_values = (client, start_date, end_date)
+        if any(value is not None for value in binding_values) and not all(
+            value is not None and str(value).strip() for value in binding_values
+        ):
+            raise UploadRequestError("客户和报告周期必须同时提供。")
+        normalized_client = str(client).strip() if client is not None else None
+        parsed_start = date.fromisoformat(str(start_date)) if start_date is not None else None
+        parsed_end = date.fromisoformat(str(end_date)) if end_date is not None else None
+        if normalized_client is not None:
+            cycle_store.load_cycle(
+                normalized_client, parsed_start, parsed_end, require_confirmed=True
+            )
         provider, provider_label = get_ai_provider()
         provider_logger.info(
             "AI Provider: %s",
@@ -270,6 +517,19 @@ async def analyze(
             provider_label=provider_label,
         )
 
+        cycle_result = None
+        if normalized_client is not None:
+            cycle_result = await run_in_threadpool(
+                save_unknown_issue_draft,
+                analysis,
+                client=normalized_client,
+                start_date=parsed_start,
+                end_date=parsed_end,
+                store=cycle_store,
+                unknown_source=unknown_path,
+                knowledge_source=knowledge_path,
+            )
+
         unknown_path.unlink(missing_ok=True)
         knowledge_path.unlink(missing_ok=True)
         _RESULT_FILES[analysis_id] = output_path
@@ -279,7 +539,7 @@ async def analyze(
             analysis_id,
             time.perf_counter() - started_at,
         )
-        return _analysis_response(analysis_id, analysis)
+        return _analysis_response(analysis_id, analysis, cycle_result=cycle_result)
     except UploadRequestError as exc:
         raise _request_error("INVALID_INPUT", str(exc)) from None
     except AIProviderConfigurationError as exc:
@@ -296,6 +556,15 @@ async def analyze(
             exc,
         )
         raise _request_error("PROCESSING_FAILED", str(exc)) from None
+    except (ValueError, ReportCycleStoreError) as exc:
+        if isinstance(exc, ReportCycleNotConfirmedError):
+            raise _request_error("CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。", 409) from None
+        if isinstance(exc, ReportCycleNotFoundError):
+            raise _request_error("CYCLE_NOT_FOUND", "未找到指定的报告周期，请重新选择。", 404) from None
+        if isinstance(exc, ValueError):
+            raise _request_error("INVALID_PERIOD", "报告周期日期格式不正确。") from None
+        logger.exception("未知问题结果保存到报告周期失败")
+        raise _request_error("CYCLE_SAVE_FAILED", "未知问题结果无法保存到报告周期，请稍后重试。", 500) from None
     except HTTPException:
         raise
     except Exception:

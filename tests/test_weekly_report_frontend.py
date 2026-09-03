@@ -18,7 +18,7 @@ class WeeklyReportFrontendTests(unittest.TestCase):
         self.assertIn('id="view-weekly-report"', page)
         self.assertNotIn('id="view-coming-soon"', page)
 
-    def test_page_has_six_uploads_optional_questions_and_result_actions(self) -> None:
+    def test_page_has_six_uploads_hidden_legacy_questions_and_result_actions(self) -> None:
         page = INDEX_HTML.read_text(encoding="utf-8")
         for marker in (
             'id="report-call-detail-file"',
@@ -27,9 +27,6 @@ class WeeklyReportFrontendTests(unittest.TestCase):
             'id="report-previous-ai-read-file"',
             'id="report-hot-intent-file"',
             'id="report-knowledge-base-file"',
-            'id="report-monthly-ai-month"',
-            'id="report-monthly-ai-rate"',
-            'id="report-monthly-ai-error"',
             'id="report-new-questions"',
             'id="report-generate-button"',
             'id="report-open-button"',
@@ -39,6 +36,10 @@ class WeeklyReportFrontendTests(unittest.TestCase):
             'id="report-status"',
         ):
             self.assertIn(marker, page)
+        weekly_start = page.index('id="view-weekly-report"')
+        question_start = page.index('class="report-new-questions"', weekly_start)
+        question_tag_end = page.index(">", question_start)
+        self.assertIn("hidden", page[question_start:question_tag_end])
 
     def test_script_calls_raw_weekly_report_api_with_pipeline_inputs(self) -> None:
         script = APP_JS.read_text(encoding="utf-8")
@@ -49,10 +50,6 @@ class WeeklyReportFrontendTests(unittest.TestCase):
         self.assertIn('formData.append("hot_intent_file", reportState.hotIntent)', script)
         self.assertIn('formData.append("knowledge_base_file", reportState.knowledgeBase)', script)
         self.assertIn('formData.append("new_questions", reportNewQuestions.value)', script)
-        self.assertIn('formData.append("monthly_ai_month", monthlyUpdate.month)', script)
-        self.assertIn(
-            'formData.append("monthly_ai_resolution_rate", monthlyUpdate.rate)', script
-        )
         self.assertIn('fetch("/api/v1/weekly-report/generate-from-raw"', script)
         self.assertIn("payload.open_url", script)
         self.assertIn("payload.download_url", script)
@@ -64,7 +61,7 @@ class WeeklyReportFrontendTests(unittest.TestCase):
         script = APP_JS.read_text(encoding="utf-8")
         self.assertIn("const allReady = selectedCount === REPORT_REQUIRED_FILES.length", script)
         self.assertIn(
-            "reportGenerateButton.disabled = !allReady || !monthlyUpdate.valid || reportState.isGenerating",
+            "reportGenerateButton.disabled = !allReady || reportState.isGenerating",
             script,
         )
 
@@ -73,19 +70,12 @@ class WeeklyReportFrontendTests(unittest.TestCase):
         for message in ("文件已准备", "原始数据处理中", "周报数据生成中", "HTML周报生成中", "周报生成失败"):
             self.assertIn(message, script)
 
-    def test_monthly_update_is_visually_optional_and_explained(self) -> None:
+    def test_monthly_update_has_moved_off_weekly_report_view(self) -> None:
         page = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn("月度AI解决率更新", page)
-        self.assertIn("仅在月初取得上月正式AI解决率时填写", page)
-        self.assertIn("其他周次可留空", page)
-
-    def test_monthly_update_requires_both_fields_or_neither(self) -> None:
-        script = APP_JS.read_text(encoding="utf-8")
-        self.assertIn("if (!month && !rateText)", script)
-        self.assertIn("if (!month || !rateText)", script)
-        self.assertIn("请同时填写月份和月度AI解决率，或全部留空。", script)
-        self.assertIn("normalizedRate < 0 || normalizedRate > 1", script)
-        self.assertIn("!allReady || !monthlyUpdate.valid || reportState.isGenerating", script)
+        weekly_start = page.index('id="view-weekly-report"')
+        weekly_view = page[weekly_start:]
+        self.assertNotIn('id="report-monthly-ai-month"', weekly_view)
+        self.assertNotIn('id="report-monthly-ai-rate"', weekly_view)
 
     def test_ai_read_workbook_download_is_presented_as_next_period_data(self) -> None:
         page = INDEX_HTML.read_text(encoding="utf-8")

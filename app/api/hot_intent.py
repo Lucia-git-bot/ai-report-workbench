@@ -7,11 +7,12 @@ import time
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Mapping
 from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.services.hot_intent import get_requirements
@@ -20,6 +21,19 @@ from app.services.hot_intent_processor import (
     HotIntentProcessingError,
     WorkbookExportError,
     process_and_export,
+)
+from app.services.report_cycle_hot_intent import (
+    confirm_hot_intent,
+    load_hot_intent,
+    save_hot_intent_draft,
+)
+from app.services.report_cycle_store import (
+    ReportCycleArtifactRecord,
+    ReportCycleIntegrityError,
+    ReportCycleNotConfirmedError,
+    ReportCycleNotFoundError,
+    ReportCycleStore,
+    ReportCycleStoreError,
 )
 
 
@@ -34,10 +48,17 @@ XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 _TEMP_DIRECTORY = tempfile.TemporaryDirectory(prefix="ai-report-hot-intent-")
 _TEMP_ROOT = Path(_TEMP_DIRECTORY.name)
 _RESULT_FILES: dict[str, Path] = {}
+cycle_store = ReportCycleStore()
 
 
 class UploadRequestError(Exception):
     """可直接显示给用户的上传请求错误。"""
+
+
+class ConfirmHotIntentRequest(BaseModel):
+    client: str
+    start_date: date
+    end_date: date
 
 
 def _remove_result(analysis_id: str, output_path: Path) -> None:
@@ -116,7 +137,12 @@ def _number_for_json(value: Decimal) -> int | float:
     return int(integral) if value == integral else float(value)
 
 
-def _analysis_response(analysis_id: str, analysis: HotIntentAnalysis) -> dict[str, object]:
+def _analysis_response(
+    analysis_id: str,
+    analysis: HotIntentAnalysis,
+    *,
+    cycle_result: ReportCycleArtifactRecord | None = None,
+) -> dict[str, object]:
     current = analysis.current
     top_intent = current.intents[0] if current.intents else None
     rows = [
@@ -130,7 +156,7 @@ def _analysis_response(analysis_id: str, analysis: HotIntentAnalysis) -> dict[st
         }
         for item in current.intents[:20]
     ]
-    return {
+    response: dict[str, object] = {
         "status": "completed",
         "message": "分析完成",
         "analysis_id": analysis_id,
@@ -151,11 +177,163 @@ def _analysis_response(analysis_id: str, analysis: HotIntentAnalysis) -> dict[st
         },
         "top_twenty": rows,
     }
+    if cycle_result is not None:
+        response["cycle_binding"] = _cycle_binding(cycle_result)
+    return response
+
+
+def _cycle_binding(record: ReportCycleArtifactRecord) -> dict[str, object]:
+    period = record.data["reportPeriod"]
+    return {
+        "client": record.data["client"],
+        "start_date": period["startDate"],
+        "end_date": period["endDate"],
+        "display_text": period["displayText"],
+        "status": record.status,
+        "confirmed_at": record.metadata["confirmedAt"],
+    }
+
+
+def _stored_result_response(record: ReportCycleArtifactRecord) -> dict[str, object]:
+    hot = record.data["hotIntents"]
+    rows = [
+        {
+            "rank": item["rank"],
+            "intent_name": item["intentName"],
+            "hit_count": item["hitCount"],
+            "share": item["share"],
+            "share_display": f"{float(item['share']):.2%}",
+            "rank_change": (
+                item["rankChange"].get("displayText")
+                if isinstance(item.get("rankChange"), Mapping)
+                else None
+            ),
+        }
+        for item in hot["top20"]
+    ]
+    top = rows[0] if rows else None
+    return {
+        "status": record.status,
+        "message": "已读取本周期热门意图结果。",
+        "report_period": record.data["reportPeriod"]["displayText"],
+        "summary": {
+            "total_hit_count": hot["totalHitCount"],
+            "intent_count": hot["totalValidIntentCount"],
+            "top_intent": (
+                {"intent_name": top["intent_name"], "hit_count": top["hit_count"]}
+                if top else None
+            ),
+        },
+        "top_twenty": rows,
+        "cycle_binding": _cycle_binding(record),
+    }
 
 
 @router.get("/requirements")
 async def requirements() -> dict[str, object]:
     return get_requirements()
+
+
+@router.get("/report-cycles")
+async def report_cycles() -> dict[str, Any]:
+    try:
+        items = []
+        for cycle in cycle_store.list_cycles(require_confirmed=True):
+            cleaned = cycle.cleaned_data
+            period = cleaned["reportPeriod"]
+            statuses = cycle_store.module_statuses(
+                cleaned["client"],
+                date.fromisoformat(period["startDate"]),
+                date.fromisoformat(period["endDate"]),
+            )
+            items.append({
+                "client": cleaned["client"],
+                "start_date": period["startDate"],
+                "end_date": period["endDate"],
+                "display_text": period["displayText"],
+                "cleaned_data_status": statuses["cleanedData"],
+                "hot_intent_status": statuses["hotIntent"],
+            })
+        return {"cycles": items}
+    except ReportCycleStoreError:
+        logger.exception("报告周期列表读取失败")
+        raise _request_error(
+            "CYCLE_LIST_FAILED", "报告周期列表读取失败，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+
+
+@router.get("/cycle/{client}/{start_date}/{end_date}")
+async def cycle_result(client: str, start_date: date, end_date: date) -> dict[str, object]:
+    try:
+        cycle_store.load_cycle(client, start_date, end_date, require_confirmed=True)
+        try:
+            record = load_hot_intent(
+                client, start_date, end_date, store=cycle_store, require_confirmed=False
+            )
+        except ReportCycleNotFoundError:
+            return {
+                "status": "missing",
+                "message": "该报告周期尚未分析热门意图。",
+                "cycle_binding": {
+                    "client": client,
+                    "start_date": start_date.isoformat(),
+                    "end_date": end_date.isoformat(),
+                    "status": "missing",
+                    "confirmed_at": None,
+                },
+            }
+        return _stored_result_response(record)
+    except ReportCycleNotConfirmedError:
+        raise _request_error(
+            "CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。",
+            status.HTTP_409_CONFLICT,
+        ) from None
+    except ReportCycleNotFoundError:
+        raise _request_error(
+            "CYCLE_NOT_FOUND", "未找到指定的报告周期。", status.HTTP_404_NOT_FOUND
+        ) from None
+    except ReportCycleStoreError:
+        logger.exception("热门意图周期结果读取失败")
+        raise _request_error(
+            "CYCLE_READ_FAILED", "热门意图周期结果读取失败，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+
+
+@router.post("/confirm")
+async def confirm_cycle_result(request: ConfirmHotIntentRequest) -> dict[str, object]:
+    try:
+        cycle_store.load_cycle(
+            request.client, request.start_date, request.end_date, require_confirmed=True
+        )
+        record = confirm_hot_intent(
+            request.client,
+            request.start_date,
+            request.end_date,
+            store=cycle_store,
+        )
+        response = _stored_result_response(record)
+        response["message"] = "热门意图结果已确认。"
+        return response
+    except ReportCycleNotConfirmedError:
+        raise _request_error(
+            "CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。",
+            status.HTTP_409_CONFLICT,
+        ) from None
+    except ReportCycleNotFoundError:
+        raise _request_error(
+            "RESULT_NOT_FOUND", "未找到该报告周期的热门意图待确认结果。",
+            status.HTTP_404_NOT_FOUND,
+        ) from None
+    except ReportCycleIntegrityError as exc:
+        raise _request_error("RESULT_NOT_DRAFT", str(exc), status.HTTP_409_CONFLICT) from None
+    except ReportCycleStoreError:
+        logger.exception("热门意图周期结果确认失败")
+        raise _request_error(
+            "CYCLE_CONFIRM_FAILED", "热门意图结果确认失败，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
 
 
 @router.post("/analyze")
@@ -164,6 +342,7 @@ async def analyze(
     previous_file: Annotated[UploadFile | None, File(description="上期 Excel")] = None,
     start_date: Annotated[str | None, Form(description="本期开始日期，YYYY-MM-DD")] = None,
     end_date: Annotated[str | None, Form(description="本期结束日期，YYYY-MM-DD")] = None,
+    client: Annotated[str | None, Form(description="绑定的报告周期客户")] = None,
 ) -> dict[str, object]:
     job_directory: Path | None = None
     completed = False
@@ -175,6 +354,24 @@ async def analyze(
         parsed_end = _parse_date(end_date, "结束日期")
         if parsed_start > parsed_end:
             raise UploadRequestError("开始日期不能晚于结束日期，请重新选择报告周期。")
+        normalized_client = (client or "").strip() or None
+        if client is not None and normalized_client is None:
+            raise UploadRequestError("报告周期客户不能为空。")
+        if normalized_client is not None:
+            try:
+                cycle_store.load_cycle(
+                    normalized_client, parsed_start, parsed_end, require_confirmed=True
+                )
+            except ReportCycleNotConfirmedError:
+                raise _request_error(
+                    "CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。",
+                    status.HTTP_409_CONFLICT,
+                ) from None
+            except ReportCycleNotFoundError:
+                raise _request_error(
+                    "CYCLE_NOT_FOUND", "未找到指定的报告周期，请重新选择。",
+                    status.HTTP_404_NOT_FOUND,
+                ) from None
 
         analysis_id = uuid4().hex
         job_directory = _TEMP_ROOT / analysis_id
@@ -195,11 +392,24 @@ async def analyze(
             output_path,
         )
 
+        cycle_result = None
+        if normalized_client is not None:
+            cycle_result = await run_in_threadpool(
+                save_hot_intent_draft,
+                analysis,
+                client=normalized_client,
+                start_date=parsed_start,
+                end_date=parsed_end,
+                store=cycle_store,
+                current_source=current_path,
+                previous_source=previous_path,
+            )
+
         current_path.unlink(missing_ok=True)
         previous_path.unlink(missing_ok=True)
         _RESULT_FILES[analysis_id] = output_path
         completed = True
-        return _analysis_response(analysis_id, analysis)
+        return _analysis_response(analysis_id, analysis, cycle_result=cycle_result)
     except UploadRequestError as exc:
         raise _request_error("INVALID_INPUT", str(exc)) from None
     except WorkbookExportError:
@@ -211,6 +421,14 @@ async def analyze(
         ) from None
     except HotIntentProcessingError as exc:
         raise _request_error("PROCESSING_FAILED", str(exc)) from None
+    except ReportCycleIntegrityError as exc:
+        raise _request_error("CYCLE_DATA_INVALID", str(exc), status.HTTP_409_CONFLICT) from None
+    except ReportCycleStoreError:
+        logger.exception("热门意图结果保存到报告周期失败")
+        raise _request_error(
+            "CYCLE_SAVE_FAILED", "热门意图结果无法保存到报告周期，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
     except HTTPException:
         raise
     except Exception:

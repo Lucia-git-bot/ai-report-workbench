@@ -39,6 +39,60 @@ class HotIntentFrontendResultTests(unittest.TestCase):
         self.assertIn('item.rank_change === "新上榜"', script)
         self.assertNotIn("完整结果共104条", script)
 
+    def test_page_binds_analysis_to_an_existing_report_cycle(self) -> None:
+        page = INDEX_HTML.read_text(encoding="utf-8")
+        self.assertIn('id="hot-intent-cycle-select"', page)
+        self.assertIn("仅显示基础数据已经确认的周期", page)
+        self.assertIn('id="hot-intent-cycle-summary"', page)
+        self.assertNotIn('id="start-date" type="date"', page)
+        self.assertNotIn('id="end-date" type="date"', page)
+
+    def test_cycle_selector_uses_confirmed_cycle_api_and_loads_selected_result(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('fetch("/api/v1/hot-intent/report-cycles")', script)
+        self.assertIn("state.cycles[0]", script)
+        self.assertIn("/api/v1/hot-intent/cycle/${encodeURIComponent(cycle.client)}", script)
+        self.assertIn('hotIntentCycleSelect.addEventListener("change"', script)
+        self.assertIn("resetResults();", script)
+
+    def test_bound_analysis_sends_cycle_identity_and_renders_draft(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('formData.append("client", state.selectedCycle.client)', script)
+        self.assertIn('formData.append("start_date", startDate.value)', script)
+        self.assertIn('formData.append("end_date", endDate.value)', script)
+        self.assertIn("renderHotIntentReview(payload.cycle_binding)", script)
+        self.assertIn("热门意图结果待确认", script)
+
+    def test_confirmation_only_submits_cycle_identity_not_visible_results(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        function_start = script.index("async function confirmHotIntentResult()")
+        function_end = script.index("\nfunction openRequirements", function_start)
+        confirmation = script[function_start:function_end]
+        self.assertIn('fetch("/api/v1/hot-intent/confirm"', confirmation)
+        self.assertIn("client: cycle.client", confirmation)
+        self.assertIn("start_date: cycle.start_date", confirmation)
+        self.assertIn("end_date: cycle.end_date", confirmation)
+        self.assertNotIn("top_twenty", confirmation)
+        self.assertNotIn("result-table-body", confirmation)
+
+    def test_review_area_supports_draft_confirmed_and_confirmation_time(self) -> None:
+        page = INDEX_HTML.read_text(encoding="utf-8")
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('id="hot-intent-review-status"', page)
+        self.assertIn('id="hot-intent-confirm-button"', page)
+        self.assertIn('id="hot-intent-confirmed-at"', page)
+        self.assertIn('status === "confirmed"', script)
+        self.assertIn('status === "draft"', script)
+        self.assertIn("确认时间：${state.confirmedAt}", script)
+
+    def test_excel_download_remains_optional_for_confirmation(self) -> None:
+        page = INDEX_HTML.read_text(encoding="utf-8")
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('id="download-button"', page)
+        self.assertIn("不下载也可确认并保存结果", page)
+        self.assertIn("downloadButton.addEventListener", script)
+        self.assertIn("hotIntentConfirmButton.addEventListener", script)
+
 
 if __name__ == "__main__":
     unittest.main()
