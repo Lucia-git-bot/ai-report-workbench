@@ -1,4 +1,7 @@
 const viewMeta = {
+  "data-cleaning": {
+    title: "数据清洗",
+  },
   "hot-intent": {
     title: "热门意图分析",
   },
@@ -23,6 +26,11 @@ const REPORT_REQUIRED_FILES = [
   ["previousAiRead", "上期AI读取数据表"],
   ["hotIntent", "本期热门意图"],
   ["knowledgeBase", "AI知识库全集"],
+];
+const CLEAN_REQUIRED_FILES = [
+  ["callDetail", "本期通话详单"],
+  ["serviceAi", "本期极联云+AI数据"],
+  ["aiStatistics", "本期AI统计详情"],
 ];
 const state = {
   current: null,
@@ -58,6 +66,21 @@ const reportState = {
   isGenerating: false,
 };
 
+const cleaningState = {
+  callDetail: null,
+  serviceAi: null,
+  aiStatistics: null,
+  client: null,
+  startDate: null,
+  endDate: null,
+  status: "empty",
+  historyFile: null,
+  historyRequired: false,
+  isInitializingHistory: false,
+  isCleaning: false,
+  isConfirming: false,
+};
+
 const modal = document.querySelector("#requirements-modal");
 const toast = document.querySelector("#toast");
 const sidebar = document.querySelector("#sidebar");
@@ -81,15 +104,21 @@ const reportGenerationError = document.querySelector("#report-generation-error")
 const reportResultPlaceholder = document.querySelector("#report-result-placeholder");
 const reportGenerationResults = document.querySelector("#report-generation-results");
 const reportNewQuestions = document.querySelector("#report-new-questions");
-const reportMonthlyAiMonth = document.querySelector("#report-monthly-ai-month");
-const reportMonthlyAiRate = document.querySelector("#report-monthly-ai-rate");
-const reportMonthlyAiError = document.querySelector("#report-monthly-ai-error");
+const cleanStartButton = document.querySelector("#clean-start-button");
+const cleanConfirmButton = document.querySelector("#clean-confirm-button");
+const cleanMonthlyAiMonth = document.querySelector("#clean-monthly-ai-month");
+const cleanMonthlyAiRate = document.querySelector("#clean-monthly-ai-rate");
+const cleanMonthlyAiError = document.querySelector("#clean-monthly-ai-error");
+const historyDataFile = document.querySelector("#history-data-file");
+const historyInitializeButton = document.querySelector("#history-initialize-button");
+const historyInitializationError = document.querySelector("#history-initialization-error");
 let toastTimer;
 let modalOpener = null;
 
 function navigate(viewName) {
-  const safeView = viewMeta[viewName] ? viewName : "hot-intent";
+  const safeView = viewMeta[viewName] ? viewName : "data-cleaning";
   const meta = viewMeta[safeView];
+  const isDataCleaning = safeView === "data-cleaning";
   const isHotIntent = safeView === "hot-intent";
   const isUnknownQuestion = safeView === "unknown-question";
   const isWeeklyReport = safeView === "weekly-report";
@@ -97,6 +126,7 @@ function navigate(viewName) {
   document.querySelectorAll(".nav-item").forEach((item) => {
     item.classList.toggle("active", item.dataset.view === safeView);
   });
+  document.querySelector("#view-data-cleaning").classList.toggle("active", isDataCleaning);
   document.querySelector("#view-hot-intent").classList.toggle("active", isHotIntent);
   document.querySelector("#view-unknown-question").classList.toggle("active", isUnknownQuestion);
   document.querySelector("#view-weekly-report").classList.toggle("active", isWeeklyReport);
@@ -142,7 +172,7 @@ function isValidExcel(file) {
 }
 
 function setWorkflow(stage) {
-  document.querySelectorAll(".workflow-step").forEach((step, index) => {
+  document.querySelectorAll("#view-hot-intent .workflow-step").forEach((step, index) => {
     const stepNumber = index + 1;
     step.classList.toggle("done", stepNumber < stage);
     step.classList.toggle("current", stepNumber === stage);
@@ -778,6 +808,352 @@ function showReportError(message) {
   showToast(message);
 }
 
+function setCleaningError(message = "") {
+  const error = document.querySelector("#cleaning-error");
+  error.textContent = message;
+  error.hidden = !message;
+  if (message) showToast(message);
+}
+
+function setCleanMonthlyError(message = "") {
+  cleanMonthlyAiError.textContent = message;
+  cleanMonthlyAiError.hidden = !message;
+}
+
+function setHistoryInitializationError(message = "") {
+  historyInitializationError.textContent = message;
+  historyInitializationError.hidden = !message;
+}
+
+function showHistoryInitializationRequired() {
+  cleaningState.historyRequired = true;
+  document.querySelector("#history-initialization").hidden = false;
+  const status = document.querySelector("#history-status");
+  status.dataset.status = "missing";
+  document.querySelector("#history-status-text").textContent = "⚠ 未初始化";
+  document.querySelector("#history-status-period").textContent = "请选择上一期已生成的结构化周报数据";
+  updateCleaningReadiness();
+}
+
+function setHistoryFile(file) {
+  if (!file || cleaningState.isInitializingHistory) return;
+  if (!/\.(html|json)$/i.test(file.name)) {
+    historyDataFile.value = "";
+    cleaningState.historyFile = null;
+    setHistoryInitializationError("文件类型不支持，请选择.html或.json文件。");
+    historyInitializeButton.disabled = true;
+    return;
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    historyDataFile.value = "";
+    cleaningState.historyFile = null;
+    setHistoryInitializationError("上一期周报数据不能超过50 MB。");
+    historyInitializeButton.disabled = true;
+    return;
+  }
+  cleaningState.historyFile = file;
+  setHistoryInitializationError();
+  document.querySelector("#history-file-name").textContent = `${file.name} · ${formatSize(file.size)}`;
+  historyInitializeButton.disabled = false;
+}
+
+async function initializeHistory() {
+  if (!cleaningState.historyFile || cleaningState.isInitializingHistory) return;
+  cleaningState.isInitializingHistory = true;
+  historyInitializeButton.disabled = true;
+  historyInitializeButton.querySelector("span").textContent = "正在初始化…";
+  historyDataFile.disabled = true;
+  setHistoryInitializationError();
+  const formData = new FormData();
+  formData.append("history_file", cleaningState.historyFile);
+  try {
+    const response = await fetch("/api/v1/report-cycle/initialize-history", { method: "POST", body: formData });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    cleaningState.historyRequired = false;
+    const status = document.querySelector("#history-status");
+    status.dataset.status = "ready";
+    document.querySelector("#history-status-text").textContent = "✓ 已找到";
+    document.querySelector("#history-status-period").textContent = `${payload.client}｜${payload.report_period.displayText}`;
+    setCleaningError();
+    cleaningState.status = "empty";
+    document.querySelector("#clean-status-card").dataset.status = "ready";
+    document.querySelector("#clean-status-title").textContent = "上一期历史数据已找到";
+    document.querySelector("#clean-status-copy").textContent = "三份本期文件已保留，可以直接开始数据清洗";
+    showToast(`历史数据初始化完成：${payload.client}｜${payload.report_period.displayText}`);
+  } catch (error) {
+    setHistoryInitializationError(/fetch/i.test(error.message) ? "无法连接本地初始化服务，请确认服务正在运行。" : error.message);
+  } finally {
+    cleaningState.isInitializingHistory = false;
+    historyDataFile.disabled = false;
+    historyInitializeButton.disabled = !cleaningState.historyFile;
+    historyInitializeButton.querySelector("span").textContent = "初始化历史数据";
+    updateCleaningReadiness();
+  }
+}
+
+function cleanMonthlyUpdate() {
+  const month = cleanMonthlyAiMonth.value.trim();
+  const rateText = cleanMonthlyAiRate.value.trim();
+  if (!month && !rateText) return { valid: true, month: null, rate: null, message: "" };
+  if (!month || !rateText) {
+    return { valid: false, month, rate: rateText, message: "请同时填写月份和月度AI解决率，或全部留空。" };
+  }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    return { valid: false, month, rate: rateText, message: "月份格式不正确，请选择明确月份。" };
+  }
+  const isPercent = rateText.endsWith("%");
+  const numericText = isPercent ? rateText.slice(0, -1).trim() : rateText;
+  const numericValue = Number(numericText);
+  const normalizedRate = isPercent ? numericValue / 100 : numericValue;
+  if (!numericText || !Number.isFinite(normalizedRate) || normalizedRate < 0 || normalizedRate > 1) {
+    return { valid: false, month, rate: rateText, message: "月度AI解决率请输入0%到100%的百分比，例如75.3%。" };
+  }
+  return { valid: true, month, rate: rateText, message: "" };
+}
+
+function setCleanWorkflow(stage) {
+  const order = ["files", "cleaning", "review", "confirmed"];
+  const activeIndex = order.indexOf(stage);
+  document.querySelectorAll("[data-clean-step]").forEach((step) => {
+    const index = order.indexOf(step.dataset.cleanStep);
+    step.classList.toggle("done", index < activeIndex || stage === "confirmed");
+    step.classList.toggle("current", index === activeIndex);
+  });
+}
+
+function resetCleanReview() {
+  cleaningState.client = null;
+  cleaningState.startDate = null;
+  cleaningState.endDate = null;
+  cleaningState.status = "empty";
+  document.querySelector("#clean-review-placeholder").hidden = false;
+  document.querySelector("#clean-review-results").hidden = true;
+  document.querySelector("#clean-review-badge").textContent = "尚未清洗";
+  document.querySelector("#clean-review-badge").dataset.status = "empty";
+  setCleanWorkflow("files");
+}
+
+function setCleanFile(kind, file) {
+  if (!file || cleaningState.isCleaning || cleaningState.isConfirming) return;
+  if (!isValidExcel(file)) return setCleaningError("文件格式不正确，当前仅支持 .xlsx 文件。");
+  if (file.size > 50 * 1024 * 1024) return setCleaningError("单个Excel文件不能超过50 MB。");
+  if (cleaningState.status === "confirmed") {
+    showToast("重新分析会将本周期恢复为待确认，请完成后重新审核。");
+  }
+  resetCleanReview();
+  setCleaningError();
+  cleaningState[kind] = file;
+  const zone = document.querySelector(`[data-clean-dropzone="${kind}"]`);
+  zone.classList.add("has-file");
+  zone.querySelector(".drop-empty").hidden = true;
+  zone.querySelector(".file-selected").hidden = false;
+  zone.querySelector(".file-name").textContent = file.name;
+  zone.querySelector(".file-size").textContent = `${formatSize(file.size)} · 已选择，待清洗`;
+  updateCleaningReadiness();
+}
+
+function clearCleanFile(kind) {
+  if (cleaningState.isCleaning || cleaningState.isConfirming) return;
+  resetCleanReview();
+  cleaningState[kind] = null;
+  const zone = document.querySelector(`[data-clean-dropzone="${kind}"]`);
+  zone.classList.remove("has-file");
+  zone.querySelector("input").value = "";
+  zone.querySelector(".drop-empty").hidden = false;
+  zone.querySelector(".file-selected").hidden = true;
+  setCleaningError();
+  updateCleaningReadiness();
+}
+
+function updateCleaningReadiness() {
+  const selected = CLEAN_REQUIRED_FILES.reduce((count, [kind]) => count + Number(Boolean(cleaningState[kind])), 0);
+  const allReady = selected === CLEAN_REQUIRED_FILES.length;
+  const monthly = cleanMonthlyUpdate();
+  setCleanMonthlyError(monthly.message);
+  document.querySelector("#clean-file-readiness").innerHTML = `<span>${selected} / 3</span> 项文件已选择`;
+  CLEAN_REQUIRED_FILES.forEach(([kind]) => {
+    const complete = Boolean(cleaningState[kind]);
+    const item = document.querySelector(`[data-clean-requirement="${kind}"]`);
+    item.classList.toggle("done", complete);
+    item.querySelector("i").innerHTML = complete ? CHECK_ICON : "";
+    item.querySelector("em").textContent = complete ? "已选择" : "待选择";
+  });
+  const busy = cleaningState.isCleaning || cleaningState.isConfirming || cleaningState.isInitializingHistory;
+  cleanStartButton.disabled = !allReady || !monthly.valid || cleaningState.historyRequired || busy;
+  const label = cleanStartButton.querySelector("span");
+  if (cleaningState.isCleaning) label.textContent = "正在清洗…";
+  else if (cleaningState.status === "draft") label.textContent = "重新分析";
+  else if (cleaningState.status === "confirmed") label.textContent = "重新分析并复核";
+  else if (cleaningState.historyRequired) label.textContent = "请先初始化历史数据";
+  else if (allReady && monthly.valid) label.textContent = "开始数据清洗";
+  else if (allReady) label.textContent = "请完善月度更新";
+  else label.textContent = "请先选择三份文件";
+  if (cleaningState.status === "empty") {
+    const card = document.querySelector("#clean-status-card");
+    card.dataset.status = allReady ? "ready" : "empty";
+    document.querySelector("#clean-status-title").textContent = allReady ? "文件已准备" : "等待上传";
+    document.querySelector("#clean-status-copy").textContent = allReady ? "可以开始数据清洗" : "请选择三份本期原始数据";
+  }
+}
+
+function formatRate(value) {
+  return value === null || value === undefined ? "—" : `${(Number(value) * 100).toFixed(2)}%`;
+}
+
+function formatDuration(seconds) {
+  if (seconds === null || seconds === undefined) return "—";
+  const total = Math.round(Number(seconds));
+  return `${Math.floor(total / 60)}分${String(total % 60).padStart(2, "0")}秒`;
+}
+
+function metricCard(label, value) {
+  return `<article><span>${label}</span><strong>${value}</strong></article>`;
+}
+
+function renderCleanReview(payload) {
+  const data = payload.business_data;
+  const summary = data.callOverview.summary;
+  const within20 = data.answerWithin20Seconds;
+  const satisfaction = data.satisfaction;
+  const ai = data.aiAutoResolution;
+  cleaningState.client = payload.client;
+  cleaningState.startDate = payload.report_period.startDate;
+  cleaningState.endDate = payload.report_period.endDate;
+  cleaningState.status = payload.status;
+  document.querySelector("#clean-review-placeholder").hidden = true;
+  document.querySelector("#clean-review-results").hidden = false;
+  document.querySelector("#clean-review-client").textContent = payload.client;
+  document.querySelector("#clean-review-period").textContent = payload.report_period.displayText;
+  document.querySelector("#clean-review-confirmed-at").textContent = payload.confirmed_at || "待确认";
+  document.querySelector("#clean-call-metrics").innerHTML = [
+    ["总呼入电话量", formatNumber(summary.totalInboundCalls)],
+    ["总机外线呼入", formatNumber(summary.switchboardExternalInboundCalls)],
+    ["400呼入量", formatNumber(summary.inbound400Calls)],
+    ["转400服务中心", formatNumber(summary.transferTo400ServiceCenterCalls)],
+    ["400服务中心呼入", formatNumber(summary.serviceCenterInboundCalls)],
+    ["呼出电话量", formatNumber(summary.outboundCalls)],
+    ["呼入整体接通率", formatRate(summary.overallInboundAnswerRate)],
+    ["人工接通率", formatRate(summary.manualAnswerRate)],
+    ["20秒内接通量", formatNumber(within20.within20SecondsCalls)],
+    ["20秒接通率", formatRate(within20.currentRate)],
+    ["平均通话时长", formatDuration(summary.averageCallDurationSeconds)],
+  ].map(([label, value]) => metricCard(label, value)).join("");
+  const positiveRate = satisfaction.responseCount ? satisfaction.positiveCount / satisfaction.responseCount : null;
+  document.querySelector("#clean-ai-metrics").innerHTML = [
+    ["满意度参评数", formatNumber(satisfaction.responseCount)],
+    ["好评数", formatNumber(satisfaction.positiveCount)],
+    ["好评率", formatRate(positiveRate)],
+    ["AI接入会话数", formatNumber(ai.aiSessions)],
+    ["全自动解决会话数", formatNumber(ai.fullyResolvedSessions)],
+    ["AI解决率", formatRate(ai.currentRate)],
+  ].map(([label, value]) => metricCard(label, value)).join("");
+  document.querySelector("#clean-comparison-list").innerHTML = data.callOverview.weekOverWeek.map((item) => {
+    const value = item.unit === "rate" ? formatRate(item.previousValue) : item.unit === "seconds" ? formatDuration(item.previousValue) : formatNumber(item.previousValue);
+    return `<div><span>${item.label}</span><strong>上期 ${value}</strong></div>`;
+  }).concat([
+    `<div><span>20秒接通率</span><strong>上期 ${formatRate(within20.previousRate)}</strong></div>`,
+    `<div><span>AI解决率</span><strong>上期 ${formatRate(ai.previousRate)}</strong></div>`,
+  ]).join("");
+  const trend = ai.monthlyTrend || [];
+  document.querySelector("#clean-monthly-summary").innerHTML = trend.length
+    ? `<strong>${trend.length}个月</strong><p>${trend[0].month} 至 ${trend[trend.length - 1].month}</p><span>最新：${formatRate(trend[trend.length - 1].rate)}</span>`
+    : "<p>暂无月度历史</p>";
+  const confirmed = payload.status === "confirmed";
+  const badge = document.querySelector("#clean-review-badge");
+  badge.dataset.status = payload.status;
+  badge.textContent = confirmed ? "数据已确认" : "数据待确认";
+  document.querySelector("#clean-confirm-title").textContent = confirmed ? "数据已确认" : "数据待确认";
+  cleanConfirmButton.disabled = confirmed;
+  cleanConfirmButton.querySelector("span").textContent = confirmed ? "已确认" : "确认数据无误";
+  const card = document.querySelector("#clean-status-card");
+  card.dataset.status = payload.status;
+  document.querySelector("#clean-status-title").textContent = confirmed ? "数据已确认" : "等待人工确认";
+  document.querySelector("#clean-status-copy").textContent = confirmed ? "本周期数据可供后续模块读取" : "请核对下方关键指标";
+  setCleanWorkflow(confirmed ? "confirmed" : "review");
+  updateCleaningReadiness();
+}
+
+function setCleaningBusy(isBusy) {
+  cleaningState.isCleaning = isBusy;
+  document.querySelectorAll("#view-data-cleaning input, #view-data-cleaning .remove-file").forEach((element) => { element.disabled = isBusy; });
+  cleanStartButton.classList.toggle("loading", isBusy);
+  if (isBusy) {
+    document.querySelector("#clean-status-card").dataset.status = "cleaning";
+    document.querySelector("#clean-status-title").textContent = "正在清洗";
+    document.querySelector("#clean-status-copy").textContent = "正在按已确认规则计算并保存草稿";
+    setCleanWorkflow("cleaning");
+  }
+  updateCleaningReadiness();
+}
+
+async function runDataCleaning() {
+  if (cleaningState.isCleaning || cleaningState.isConfirming) return;
+  const missing = CLEAN_REQUIRED_FILES.filter(([kind]) => !cleaningState[kind]);
+  if (missing.length) return setCleaningError(`请先选择${missing.map(([, label]) => label).join("、")}。`);
+  const monthly = cleanMonthlyUpdate();
+  if (!monthly.valid) return setCleaningError(monthly.message);
+  setCleaningError();
+  setCleaningBusy(true);
+  const formData = new FormData();
+  formData.append("call_detail_file", cleaningState.callDetail);
+  formData.append("service_ai_file", cleaningState.serviceAi);
+  formData.append("ai_statistics_file", cleaningState.aiStatistics);
+  if (monthly.month && monthly.rate) {
+    formData.append("monthly_ai_month", monthly.month);
+    formData.append("monthly_ai_resolution_rate", monthly.rate);
+  }
+  try {
+    const response = await fetch("/api/v1/report-cycle/clean", { method: "POST", body: formData });
+    if (!response.ok) {
+      let problem = null;
+      try { problem = await response.json(); } catch (_) { /* Use the stable fallback below. */ }
+      const error = new Error(problem?.detail?.message || "数据清洗未完成，请检查文件后重试。");
+      error.code = problem?.detail?.code || "";
+      throw error;
+    }
+    cleaningState.historyRequired = false;
+    document.querySelector("#history-initialization").hidden = true;
+    renderCleanReview(await response.json());
+    showToast("数据清洗完成，请核对关键指标后确认。");
+  } catch (error) {
+    resetCleanReview();
+    cleaningState.status = error.code === "HISTORY_REQUIRED" ? "history-required" : "error";
+    document.querySelector("#clean-status-card").dataset.status = "error";
+    document.querySelector("#clean-status-title").textContent = error.code === "HISTORY_REQUIRED" ? "需要初始化历史数据" : "清洗失败";
+    document.querySelector("#clean-status-copy").textContent = error.code === "HISTORY_REQUIRED" ? "三份本期文件已保留，请完成下方一次性初始化" : "请根据错误提示检查源文件";
+    if (error.code === "HISTORY_REQUIRED") showHistoryInitializationRequired();
+    setCleaningError(/fetch/i.test(error.message) ? "无法连接本地清洗服务，请确认服务正在运行。" : error.message);
+  } finally {
+    setCleaningBusy(false);
+  }
+}
+
+async function confirmCleanData() {
+  if (cleaningState.status !== "draft" || cleaningState.isConfirming) return;
+  cleaningState.isConfirming = true;
+  cleanConfirmButton.disabled = true;
+  cleanConfirmButton.querySelector("span").textContent = "正在确认…";
+  setCleaningError();
+  try {
+    const response = await fetch("/api/v1/report-cycle/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client: cleaningState.client, start_date: cleaningState.startDate, end_date: cleaningState.endDate }),
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    renderCleanReview(await response.json());
+    showToast("本周期数据已确认，可供后续模块读取。");
+  } catch (error) {
+    setCleaningError(/fetch/i.test(error.message) ? "无法连接本地确认服务，请确认服务正在运行。" : error.message);
+    cleanConfirmButton.disabled = false;
+    cleanConfirmButton.querySelector("span").textContent = "确认数据无误";
+  } finally {
+    cleaningState.isConfirming = false;
+    updateCleaningReadiness();
+  }
+}
+
 function hideReportError() {
   reportGenerationError.hidden = true;
   reportGenerationError.textContent = "";
@@ -844,41 +1220,6 @@ function setReportRequirement(name, complete) {
   item.querySelector("em").textContent = complete ? (name === "rules" ? "已配置" : "已选择") : "待选择";
 }
 
-function setReportMonthlyError(message = "") {
-  reportMonthlyAiError.textContent = message;
-  reportMonthlyAiError.hidden = !message;
-}
-
-function reportMonthlyUpdate() {
-  const month = reportMonthlyAiMonth.value.trim();
-  const rateText = reportMonthlyAiRate.value.trim();
-  if (!month && !rateText) return { valid: true, month: null, rate: null, message: "" };
-  if (!month || !rateText) {
-    return {
-      valid: false,
-      month,
-      rate: rateText,
-      message: "请同时填写月份和月度AI解决率，或全部留空。",
-    };
-  }
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
-    return { valid: false, month, rate: rateText, message: "月份格式不正确，请选择明确月份。" };
-  }
-  const isPercent = rateText.endsWith("%");
-  const numericText = isPercent ? rateText.slice(0, -1).trim() : rateText;
-  const numericValue = Number(numericText);
-  const normalizedRate = isPercent ? numericValue / 100 : numericValue;
-  if (!numericText || !Number.isFinite(normalizedRate) || normalizedRate < 0 || normalizedRate > 1) {
-    return {
-      valid: false,
-      month,
-      rate: rateText,
-      message: "月度AI解决率请输入0%到100%的百分比，例如75.3%。",
-    };
-  }
-  return { valid: true, month, rate: rateText, message: "" };
-}
-
 function updateReportReadiness() {
   const selectedCount = REPORT_REQUIRED_FILES.reduce(
     (count, [kind]) => count + Number(Boolean(reportState[kind])),
@@ -886,23 +1227,20 @@ function updateReportReadiness() {
   );
   const percent = Math.round(((selectedCount + 1) / (REPORT_REQUIRED_FILES.length + 1)) * 100);
   const allReady = selectedCount === REPORT_REQUIRED_FILES.length;
-  const monthlyUpdate = reportMonthlyUpdate();
-  setReportMonthlyError(monthlyUpdate.message);
 
   document.querySelector("#report-file-readiness").innerHTML = `<span>${selectedCount} / ${REPORT_REQUIRED_FILES.length}</span> 项文件已选择`;
   document.querySelector("#report-score-value").textContent = String(percent);
   document.querySelector("#report-score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
-  document.querySelector("#report-readiness-title").textContent = allReady && monthlyUpdate.valid ? "文件已准备，可以生成周报" : "规则与模板已就绪";
-  document.querySelector("#report-readiness-copy").textContent = !monthlyUpdate.valid ? monthlyUpdate.message : (allReady ? "六份必需数据文件均已选择" : "请补充六份必需数据文件");
+  document.querySelector("#report-readiness-title").textContent = allReady ? "文件已准备，可以生成周报" : "规则与模板已就绪";
+  document.querySelector("#report-readiness-copy").textContent = allReady ? "六份必需数据文件均已选择" : "请补充六份必需数据文件";
   REPORT_REQUIRED_FILES.forEach(([kind]) => setReportRequirement(kind, Boolean(reportState[kind])));
   setReportRequirement("rules", true);
 
-  reportGenerateButton.disabled = !allReady || !monthlyUpdate.valid || reportState.isGenerating;
+  reportGenerateButton.disabled = !allReady || reportState.isGenerating;
   const label = reportGenerateButton.querySelector("span");
   if (reportState.isGenerating) label.textContent = "正在生成…";
   else if (reportState.reportId) label.textContent = "重新生成";
-  else if (allReady && monthlyUpdate.valid) label.textContent = "生成周报";
-  else if (allReady && !monthlyUpdate.valid) label.textContent = "请完善月度更新";
+  else if (allReady) label.textContent = "生成周报";
   else label.textContent = "请先选择六份文件";
 }
 
@@ -910,7 +1248,7 @@ function setReportGenerating(isGenerating) {
   reportState.isGenerating = isGenerating;
   reportGenerateButton.setAttribute("aria-busy", String(isGenerating));
   reportGenerateButton.classList.toggle("loading", isGenerating);
-  document.querySelectorAll("#view-weekly-report .report-dropzone input, #view-weekly-report .remove-file, #report-new-questions, .report-monthly-fields input").forEach((element) => {
+  document.querySelectorAll("#view-weekly-report .report-dropzone input, #view-weekly-report .remove-file, #report-new-questions").forEach((element) => {
     element.disabled = isGenerating;
   });
   updateReportReadiness();
@@ -935,13 +1273,6 @@ async function runReportGeneration() {
     showReportError(`请先选择${missingFiles.map(([, label]) => label).join("、")}。`);
     return;
   }
-  const monthlyUpdate = reportMonthlyUpdate();
-  if (!monthlyUpdate.valid) {
-    setReportMonthlyError(monthlyUpdate.message);
-    showReportError(monthlyUpdate.message);
-    return;
-  }
-
   hideReportError();
   resetReportResult();
   setReportGenerating(true);
@@ -958,10 +1289,6 @@ async function runReportGeneration() {
   formData.append("hot_intent_file", reportState.hotIntent);
   formData.append("knowledge_base_file", reportState.knowledgeBase);
   if (reportNewQuestions.value.trim()) formData.append("new_questions", reportNewQuestions.value);
-  if (monthlyUpdate.month && monthlyUpdate.rate) {
-    formData.append("monthly_ai_month", monthlyUpdate.month);
-    formData.append("monthly_ai_resolution_rate", monthlyUpdate.rate);
-  }
 
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 300000);
@@ -1132,6 +1459,34 @@ document.querySelectorAll(".unknown-dropzone").forEach((zone) => {
   zone.addEventListener("drop", (event) => setUnknownFile(kind, event.dataTransfer.files[0]));
 });
 
+document.querySelectorAll(".clean-dropzone").forEach((zone) => {
+  const kind = zone.dataset.cleanDropzone;
+  const input = zone.querySelector("input");
+  zone.addEventListener("click", (event) => {
+    if (!cleaningState.isCleaning && !cleaningState.isConfirming && !event.target.closest(".remove-file")) input.click();
+  });
+  zone.addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && !cleaningState.isCleaning && !cleaningState.isConfirming) {
+      event.preventDefault();
+      input.click();
+    }
+  });
+  input.addEventListener("change", () => setCleanFile(kind, input.files[0]));
+  zone.querySelector(".remove-file").addEventListener("click", (event) => {
+    event.stopPropagation();
+    clearCleanFile(kind);
+  });
+  ["dragenter", "dragover"].forEach((eventName) => zone.addEventListener(eventName, (event) => {
+    event.preventDefault();
+    if (!cleaningState.isCleaning && !cleaningState.isConfirming) zone.classList.add("dragging");
+  }));
+  ["dragleave", "drop"].forEach((eventName) => zone.addEventListener(eventName, (event) => {
+    event.preventDefault();
+    zone.classList.remove("dragging");
+  }));
+  zone.addEventListener("drop", (event) => setCleanFile(kind, event.dataTransfer.files[0]));
+});
+
 document.querySelectorAll(".report-dropzone").forEach((zone) => {
   const kind = zone.dataset.reportDropzone;
   const input = zone.querySelector("input");
@@ -1191,15 +1546,19 @@ reportGenerateButton.addEventListener("click", runReportGeneration);
 reportOpenButton.addEventListener("click", openReportResult);
 reportDownloadButton.addEventListener("click", downloadReportResult);
 reportAiReadDownloadButton.addEventListener("click", downloadReportAiReadResult);
+cleanStartButton.addEventListener("click", runDataCleaning);
+cleanConfirmButton.addEventListener("click", confirmCleanData);
+historyDataFile.addEventListener("change", () => setHistoryFile(historyDataFile.files[0]));
+historyInitializeButton.addEventListener("click", initializeHistory);
 reportNewQuestions.addEventListener("input", () => {
   if (!reportState.isGenerating) resetReportResult();
 });
-[reportMonthlyAiMonth, reportMonthlyAiRate].forEach((input) => {
+[cleanMonthlyAiMonth, cleanMonthlyAiRate].forEach((input) => {
   input.addEventListener("input", () => {
-    if (reportState.isGenerating) return;
-    resetReportResult();
-    hideReportError();
-    updateReportReadiness();
+    if (cleaningState.isCleaning || cleaningState.isConfirming) return;
+    resetCleanReview();
+    setCleaningError();
+    updateCleaningReadiness();
   });
 });
 
@@ -1225,4 +1584,5 @@ window.addEventListener("hashchange", () => navigate(window.location.hash.slice(
 updateReadiness();
 updateUnknownReadiness();
 updateReportReadiness();
-navigate(window.location.hash.slice(1) || "hot-intent");
+updateCleaningReadiness();
+navigate(window.location.hash.slice(1) || "data-cleaning");
