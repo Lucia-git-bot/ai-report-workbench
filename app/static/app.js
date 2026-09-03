@@ -53,6 +53,8 @@ const reportState = {
   openUrl: null,
   downloadUrl: null,
   downloadName: null,
+  aiReadDownloadUrl: null,
+  aiReadDownloadName: null,
   isGenerating: false,
 };
 
@@ -74,10 +76,14 @@ const unknownAnalysisResults = document.querySelector("#unknown-analysis-results
 const reportGenerateButton = document.querySelector("#report-generate-button");
 const reportOpenButton = document.querySelector("#report-open-button");
 const reportDownloadButton = document.querySelector("#report-download-button");
+const reportAiReadDownloadButton = document.querySelector("#report-ai-read-download-button");
 const reportGenerationError = document.querySelector("#report-generation-error");
 const reportResultPlaceholder = document.querySelector("#report-result-placeholder");
 const reportGenerationResults = document.querySelector("#report-generation-results");
 const reportNewQuestions = document.querySelector("#report-new-questions");
+const reportMonthlyAiMonth = document.querySelector("#report-monthly-ai-month");
+const reportMonthlyAiRate = document.querySelector("#report-monthly-ai-rate");
+const reportMonthlyAiError = document.querySelector("#report-monthly-ai-error");
 let toastTimer;
 let modalOpener = null;
 
@@ -782,8 +788,11 @@ function resetReportResult() {
   reportState.openUrl = null;
   reportState.downloadUrl = null;
   reportState.downloadName = null;
+  reportState.aiReadDownloadUrl = null;
+  reportState.aiReadDownloadName = null;
   reportOpenButton.disabled = true;
   reportDownloadButton.disabled = true;
+  reportAiReadDownloadButton.disabled = true;
   reportGenerationResults.hidden = true;
   reportResultPlaceholder.hidden = false;
   reportResultPlaceholder.classList.remove("analyzing");
@@ -835,6 +844,41 @@ function setReportRequirement(name, complete) {
   item.querySelector("em").textContent = complete ? (name === "rules" ? "已配置" : "已选择") : "待选择";
 }
 
+function setReportMonthlyError(message = "") {
+  reportMonthlyAiError.textContent = message;
+  reportMonthlyAiError.hidden = !message;
+}
+
+function reportMonthlyUpdate() {
+  const month = reportMonthlyAiMonth.value.trim();
+  const rateText = reportMonthlyAiRate.value.trim();
+  if (!month && !rateText) return { valid: true, month: null, rate: null, message: "" };
+  if (!month || !rateText) {
+    return {
+      valid: false,
+      month,
+      rate: rateText,
+      message: "请同时填写月份和月度AI解决率，或全部留空。",
+    };
+  }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    return { valid: false, month, rate: rateText, message: "月份格式不正确，请选择明确月份。" };
+  }
+  const isPercent = rateText.endsWith("%");
+  const numericText = isPercent ? rateText.slice(0, -1).trim() : rateText;
+  const numericValue = Number(numericText);
+  const normalizedRate = isPercent ? numericValue / 100 : numericValue;
+  if (!numericText || !Number.isFinite(normalizedRate) || normalizedRate < 0 || normalizedRate > 1) {
+    return {
+      valid: false,
+      month,
+      rate: rateText,
+      message: "月度AI解决率请输入0%到100%的百分比，例如75.3%。",
+    };
+  }
+  return { valid: true, month, rate: rateText, message: "" };
+}
+
 function updateReportReadiness() {
   const selectedCount = REPORT_REQUIRED_FILES.reduce(
     (count, [kind]) => count + Number(Boolean(reportState[kind])),
@@ -842,20 +886,23 @@ function updateReportReadiness() {
   );
   const percent = Math.round(((selectedCount + 1) / (REPORT_REQUIRED_FILES.length + 1)) * 100);
   const allReady = selectedCount === REPORT_REQUIRED_FILES.length;
+  const monthlyUpdate = reportMonthlyUpdate();
+  setReportMonthlyError(monthlyUpdate.message);
 
   document.querySelector("#report-file-readiness").innerHTML = `<span>${selectedCount} / ${REPORT_REQUIRED_FILES.length}</span> 项文件已选择`;
   document.querySelector("#report-score-value").textContent = String(percent);
   document.querySelector("#report-score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
-  document.querySelector("#report-readiness-title").textContent = allReady ? "文件已准备，可以生成周报" : "规则与模板已就绪";
-  document.querySelector("#report-readiness-copy").textContent = allReady ? "六份必需数据文件均已选择" : "请补充六份必需数据文件";
+  document.querySelector("#report-readiness-title").textContent = allReady && monthlyUpdate.valid ? "文件已准备，可以生成周报" : "规则与模板已就绪";
+  document.querySelector("#report-readiness-copy").textContent = !monthlyUpdate.valid ? monthlyUpdate.message : (allReady ? "六份必需数据文件均已选择" : "请补充六份必需数据文件");
   REPORT_REQUIRED_FILES.forEach(([kind]) => setReportRequirement(kind, Boolean(reportState[kind])));
   setReportRequirement("rules", true);
 
-  reportGenerateButton.disabled = !allReady || reportState.isGenerating;
+  reportGenerateButton.disabled = !allReady || !monthlyUpdate.valid || reportState.isGenerating;
   const label = reportGenerateButton.querySelector("span");
   if (reportState.isGenerating) label.textContent = "正在生成…";
   else if (reportState.reportId) label.textContent = "重新生成";
-  else if (allReady) label.textContent = "生成周报";
+  else if (allReady && monthlyUpdate.valid) label.textContent = "生成周报";
+  else if (allReady && !monthlyUpdate.valid) label.textContent = "请完善月度更新";
   else label.textContent = "请先选择六份文件";
 }
 
@@ -863,7 +910,7 @@ function setReportGenerating(isGenerating) {
   reportState.isGenerating = isGenerating;
   reportGenerateButton.setAttribute("aria-busy", String(isGenerating));
   reportGenerateButton.classList.toggle("loading", isGenerating);
-  document.querySelectorAll("#view-weekly-report .report-dropzone input, #view-weekly-report .remove-file, #report-new-questions").forEach((element) => {
+  document.querySelectorAll("#view-weekly-report .report-dropzone input, #view-weekly-report .remove-file, #report-new-questions, .report-monthly-fields input").forEach((element) => {
     element.disabled = isGenerating;
   });
   updateReportReadiness();
@@ -875,6 +922,7 @@ function renderReportResult(payload) {
   reportGenerationResults.hidden = false;
   reportOpenButton.disabled = false;
   reportDownloadButton.disabled = false;
+  reportAiReadDownloadButton.disabled = !payload.ai_read_download_url;
   document.querySelector("#report-status").textContent = payload.message || "生成完成";
   document.querySelector("#report-period").textContent = payload.report_period.display_text;
   document.querySelector("#report-result-description").textContent = `生成完成 · ${payload.report_period.display_text}`;
@@ -885,6 +933,12 @@ async function runReportGeneration() {
   const missingFiles = REPORT_REQUIRED_FILES.filter(([kind]) => !reportState[kind]);
   if (missingFiles.length) {
     showReportError(`请先选择${missingFiles.map(([, label]) => label).join("、")}。`);
+    return;
+  }
+  const monthlyUpdate = reportMonthlyUpdate();
+  if (!monthlyUpdate.valid) {
+    setReportMonthlyError(monthlyUpdate.message);
+    showReportError(monthlyUpdate.message);
     return;
   }
 
@@ -904,6 +958,10 @@ async function runReportGeneration() {
   formData.append("hot_intent_file", reportState.hotIntent);
   formData.append("knowledge_base_file", reportState.knowledgeBase);
   if (reportNewQuestions.value.trim()) formData.append("new_questions", reportNewQuestions.value);
+  if (monthlyUpdate.month && monthlyUpdate.rate) {
+    formData.append("monthly_ai_month", monthlyUpdate.month);
+    formData.append("monthly_ai_resolution_rate", monthlyUpdate.rate);
+  }
 
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 300000);
@@ -920,6 +978,8 @@ async function runReportGeneration() {
     reportState.openUrl = payload.open_url;
     reportState.downloadUrl = payload.download_url;
     reportState.downloadName = payload.file_name;
+    reportState.aiReadDownloadUrl = payload.ai_read_download_url;
+    reportState.aiReadDownloadName = payload.ai_read_file_name;
     renderReportResult(payload);
     showToast("周报生成完成，可以打开或下载HTML。 ");
   } catch (error) {
@@ -930,6 +990,8 @@ async function runReportGeneration() {
     reportState.openUrl = null;
     reportState.downloadUrl = null;
     reportState.downloadName = null;
+    reportState.aiReadDownloadUrl = null;
+    reportState.aiReadDownloadName = null;
     reportResultPlaceholder.classList.remove("analyzing");
     document.querySelector("#report-empty-title").textContent = "周报生成失败";
     document.querySelector("#report-empty-copy").textContent = message;
@@ -972,6 +1034,33 @@ async function downloadReportResult() {
   } finally {
     reportDownloadButton.disabled = !reportState.downloadUrl;
     label.textContent = "下载HTML";
+  }
+}
+
+async function downloadReportAiReadResult() {
+  if (!reportState.aiReadDownloadUrl || reportAiReadDownloadButton.disabled) return;
+  const label = reportAiReadDownloadButton.querySelector("span");
+  reportAiReadDownloadButton.disabled = true;
+  label.textContent = "正在下载…";
+  try {
+    const response = await fetch(reportState.aiReadDownloadUrl);
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = reportState.aiReadDownloadName || "本期AI读取数据表.xlsx";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+    showToast("本期AI读取数据下载已开始，请妥善保存用于下一期周报。 ");
+  } catch (error) {
+    const message = /fetch/i.test(error.message) ? "无法连接本地下载服务，请确认服务正在运行。" : error.message;
+    showReportError(message);
+  } finally {
+    reportAiReadDownloadButton.disabled = !reportState.aiReadDownloadUrl;
+    label.textContent = "下载本期AI读取数据";
   }
 }
 
@@ -1101,8 +1190,17 @@ unknownDownloadButton.addEventListener("click", downloadUnknownResult);
 reportGenerateButton.addEventListener("click", runReportGeneration);
 reportOpenButton.addEventListener("click", openReportResult);
 reportDownloadButton.addEventListener("click", downloadReportResult);
+reportAiReadDownloadButton.addEventListener("click", downloadReportAiReadResult);
 reportNewQuestions.addEventListener("input", () => {
   if (!reportState.isGenerating) resetReportResult();
+});
+[reportMonthlyAiMonth, reportMonthlyAiRate].forEach((input) => {
+  input.addEventListener("input", () => {
+    if (reportState.isGenerating) return;
+    resetReportResult();
+    hideReportError();
+    updateReportReadiness();
+  });
 });
 
 document.querySelectorAll("[data-open-requirements]").forEach((button) => {

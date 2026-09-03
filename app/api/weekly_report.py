@@ -4,6 +4,7 @@ import logging
 import shutil
 import tempfile
 import time
+from datetime import date
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
@@ -33,9 +34,11 @@ RESULT_TTL_SECONDS = 24 * 60 * 60
 MAX_RESULT_FILES = 50
 OUTPUT_FILENAME = "同仁医院周报.html"
 HTML_MEDIA_TYPE = "text/html; charset=utf-8"
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _TEMP_DIRECTORY = tempfile.TemporaryDirectory(prefix="ai-report-weekly-report-")
 _TEMP_ROOT = Path(_TEMP_DIRECTORY.name)
 _RESULT_FILES: dict[str, Path] = {}
+_AI_READ_RESULT_FILES: dict[str, Path] = {}
 
 
 class UploadRequestError(Exception):
@@ -48,6 +51,7 @@ def _request_error(code: str, message: str, status_code: int = 400) -> HTTPExcep
 
 def _remove_result(report_id: str, output_path: Path) -> None:
     _RESULT_FILES.pop(report_id, None)
+    _AI_READ_RESULT_FILES.pop(report_id, None)
     shutil.rmtree(output_path.parent, ignore_errors=True)
 
 
@@ -129,7 +133,10 @@ def _build_weekly_report_from_raw(
     hot_intent_path: Path,
     knowledge_base_path: Path,
     new_questions: str | None,
+    monthly_ai_month: str | None,
+    monthly_ai_resolution_rate: str | None,
     output_path: Path,
+    intermediate_directory: Path,
 ):
     return generate_weekly_report_from_raw(
         call_detail_excel=call_detail_path,
@@ -140,7 +147,34 @@ def _build_weekly_report_from_raw(
         knowledge_base_excel=knowledge_base_path,
         output_html=output_path,
         new_questions=new_questions,
+        monthly_ai_month=monthly_ai_month,
+        monthly_ai_resolution_rate=monthly_ai_resolution_rate,
+        intermediate_directory=intermediate_directory,
     )
+
+
+def _ai_read_filename(start_date: str, end_date: str) -> str:
+    try:
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+    except (TypeError, ValueError) as exc:
+        raise UploadRequestError("报告周期格式异常，无法生成本期AI读取数据文件名。") from exc
+    return f"AI读取数据表（{start:%m.%d}-{end:%m.%d}）.xlsx"
+
+
+def _retain_ai_read_workbook(
+    pipeline_result,
+    *,
+    job_directory: Path,
+    filename: str,
+) -> Path:
+    intermediate_files = pipeline_result.intermediate_files or {}
+    source_path = intermediate_files.get("aiReadWorkbook")
+    if source_path is None or not Path(source_path).is_file():
+        raise UploadRequestError("本期AI读取数据表未生成，无法完成跨期数据保存。")
+    destination = job_directory / filename
+    Path(source_path).replace(destination)
+    return destination
 
 
 @router.post("/generate")
@@ -266,6 +300,12 @@ async def generate_from_raw(
     new_questions: Annotated[
         str | None, Form(description="可选：本期新增问题，每行一条")
     ] = None,
+    monthly_ai_month: Annotated[
+        str | None, Form(description="可选：月度AI解决率对应月份，YYYY-MM")
+    ] = None,
+    monthly_ai_resolution_rate: Annotated[
+        str | None, Form(description="可选：月度AI解决率，例如75.3%")
+    ] = None,
 ) -> dict[str, object]:
     """从本期原始数据一次生成HTML周报；旧的 /generate 入口继续保留。"""
 
@@ -291,6 +331,10 @@ async def generate_from_raw(
         )
         if new_questions is not None and len(new_questions) > MAX_NEW_QUESTIONS_CHARS:
             raise UploadRequestError("本期新增问题文本过长，请控制在50000个字符以内。")
+        normalized_month = (monthly_ai_month or "").strip() or None
+        normalized_rate = (monthly_ai_resolution_rate or "").strip() or None
+        if bool(normalized_month) != bool(normalized_rate):
+            raise UploadRequestError("请同时填写月份和月度AI解决率，或全部留空。")
 
         report_id = uuid4().hex
         job_directory = _TEMP_ROOT / report_id
@@ -304,20 +348,33 @@ async def generate_from_raw(
             saved_paths.append(destination)
 
         output_path = job_directory / OUTPUT_FILENAME
+        intermediate_directory = job_directory / "generated-data"
         pipeline_result = await run_in_threadpool(
             _build_weekly_report_from_raw,
             *saved_paths,
             new_questions,
+            normalized_month,
+            normalized_rate,
             output_path,
+            intermediate_directory,
         )
 
         for source_path in saved_paths:
             source_path.unlink(missing_ok=True)
             source_path.parent.rmdir()
 
-        _RESULT_FILES[report_id] = output_path
-        completed = True
         period = pipeline_result.report_data["basicInfo"]["reportPeriod"]
+        ai_read_file_name = _ai_read_filename(period["startDate"], period["endDate"])
+        ai_read_path = _retain_ai_read_workbook(
+            pipeline_result,
+            job_directory=job_directory,
+            filename=ai_read_file_name,
+        )
+        shutil.rmtree(intermediate_directory, ignore_errors=True)
+
+        _RESULT_FILES[report_id] = output_path
+        _AI_READ_RESULT_FILES[report_id] = ai_read_path
+        completed = True
         return {
             "status": "completed",
             "message": "周报生成完成",
@@ -325,6 +382,8 @@ async def generate_from_raw(
             "file_name": OUTPUT_FILENAME,
             "open_url": f"/api/v1/weekly-report/open/{report_id}",
             "download_url": f"/api/v1/weekly-report/download/{report_id}",
+            "ai_read_file_name": ai_read_file_name,
+            "ai_read_download_url": f"/api/v1/weekly-report/download-ai-read/{report_id}",
             "report_period": {
                 "start_date": period["startDate"],
                 "end_date": period["endDate"],
@@ -370,6 +429,18 @@ def _result_path(report_id: str) -> Path:
     return output_path
 
 
+def _ai_read_result_path(report_id: str) -> Path:
+    _cleanup_results()
+    output_path = _AI_READ_RESULT_FILES.get(report_id)
+    if output_path is None or not output_path.is_file():
+        raise _request_error(
+            "AI_READ_RESULT_NOT_FOUND",
+            "未找到本次生成的AI读取数据表，可能服务已重启，请重新生成周报。",
+            status.HTTP_404_NOT_FOUND,
+        )
+    return output_path
+
+
 @router.get("/open/{report_id}")
 async def open_report(report_id: str) -> FileResponse:
     return FileResponse(
@@ -385,5 +456,16 @@ async def download_report(report_id: str) -> FileResponse:
         _result_path(report_id),
         media_type=HTML_MEDIA_TYPE,
         filename=OUTPUT_FILENAME,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/download-ai-read/{report_id}")
+async def download_ai_read_workbook(report_id: str) -> FileResponse:
+    output_path = _ai_read_result_path(report_id)
+    return FileResponse(
+        output_path,
+        media_type=XLSX_MEDIA_TYPE,
+        filename=output_path.name,
         headers={"Cache-Control": "no-store"},
     )

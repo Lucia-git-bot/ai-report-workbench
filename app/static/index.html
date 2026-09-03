@@ -436,6 +436,18 @@
                   </div>
                 </div>
 
+                <section class="report-monthly-update" aria-labelledby="report-monthly-update-title">
+                  <div class="report-optional-heading">
+                    <div><b id="report-monthly-update-title">月度AI解决率更新</b><em>可选</em></div>
+                    <p>仅在月初取得上月正式AI解决率时填写；其他周次可留空，系统将继续使用已有月度历史数据。</p>
+                  </div>
+                  <div class="report-monthly-fields">
+                    <label for="report-monthly-ai-month"><span>月份</span><input type="month" id="report-monthly-ai-month" autocomplete="off" /></label>
+                    <label for="report-monthly-ai-rate"><span>月度AI解决率</span><input type="text" id="report-monthly-ai-rate" inputmode="decimal" autocomplete="off" placeholder="例如：75.3%" /></label>
+                  </div>
+                  <small class="report-field-error" id="report-monthly-ai-error" role="alert" hidden></small>
+                </section>
+
                 <label class="report-new-questions" for="report-new-questions">
                   <span><b>本期新增问题</b><em>可选</em></span>
                   <textarea id="report-new-questions" rows="4" maxlength="50000" placeholder="每行填写一条；为空时周报显示“暂无新增问题”"></textarea>
@@ -489,6 +501,10 @@
                   <button class="export-button report-open-button" type="button" id="report-open-button" disabled><svg viewBox="0 0 24 24"><path d="M4 12s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6Z"/><circle cx="12" cy="12" r="2.5"/></svg><span>打开HTML</span></button>
                   <button class="primary-button" type="button" id="report-download-button" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载HTML</span></button>
                 </div>
+                <div class="report-next-period-action">
+                  <div><b>保存下一期所需数据</b><p>用于下一期生成周报时作为“上期AI读取数据表”上传。</p></div>
+                  <button class="secondary-button" type="button" id="report-ai-read-download-button" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载本期AI读取数据</span></button>
+                </div>
               </div>
             </section>
           </section>
@@ -514,6 +530,6 @@
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="/assets/app.js?v=0.1.7" type="module"></script>
+    <script src="/assets/app.js?v=0.1.9" type="module"></script>
   </body>
 </html>
