@@ -63,6 +63,9 @@ const unknownState = {
 };
 
 const reportState = {
+  cycles: [],
+  selectedCycle: null,
+  cyclesLoaded: false,
   callDetail: null,
   serviceAi: null,
   aiStatistics: null,
@@ -112,6 +115,8 @@ const unknownConfirmButton = document.querySelector("#unknown-confirm-button");
 const unknownAnalysisError = document.querySelector("#unknown-analysis-error");
 const unknownResultPlaceholder = document.querySelector("#unknown-result-placeholder");
 const unknownAnalysisResults = document.querySelector("#unknown-analysis-results");
+const reportCycleSelect = document.querySelector("#report-cycle-select");
+const reportCycleGenerateButton = document.querySelector("#report-cycle-generate-button");
 const reportGenerateButton = document.querySelector("#report-generate-button");
 const reportOpenButton = document.querySelector("#report-open-button");
 const reportDownloadButton = document.querySelector("#report-download-button");
@@ -120,6 +125,7 @@ const reportGenerationError = document.querySelector("#report-generation-error")
 const reportResultPlaceholder = document.querySelector("#report-result-placeholder");
 const reportGenerationResults = document.querySelector("#report-generation-results");
 const reportNewQuestions = document.querySelector("#report-new-questions");
+const reportAiReadAction = document.querySelector("#report-ai-read-action");
 const cleanStartButton = document.querySelector("#clean-start-button");
 const cleanConfirmButton = document.querySelector("#clean-confirm-button");
 const cleanMonthlyAiMonth = document.querySelector("#clean-monthly-ai-month");
@@ -150,6 +156,7 @@ function navigate(viewName) {
   document.querySelector("#help-button").hidden = !isHotIntent;
   if (isHotIntent && !state.cyclesLoaded) loadHotIntentCycles();
   if (isUnknownQuestion) loadUnknownCycles();
+  if (isWeeklyReport) loadReportCycles();
 
   if (window.location.hash !== `#${safeView}`) {
     history.replaceState(null, "", `#${safeView}`);
@@ -1525,6 +1532,101 @@ async function confirmCleanData() {
   }
 }
 
+const REPORT_MODULES = [
+  ["cleanedData", "cleaned_data_status", "数据清洗", "data-cleaning"],
+  ["hotIntent", "hot_intent_status", "热门意图分析", "hot-intent"],
+  ["unknownIssue", "unknown_issue_status", "未知问题分析", "unknown-question"],
+];
+
+function reportCycleOptionLabel(cycle) {
+  return `${cycle.client}｜${cycle.display_text}`;
+}
+
+function reportModuleHint(label, status) {
+  if (status === "draft") return `请先完成并确认本周期的${label}。`;
+  return `请先完成本周期的${label}。`;
+}
+
+function renderReportCycleReadiness() {
+  const cycle = reportState.selectedCycle;
+  document.querySelector("#report-cycle-client").textContent = cycle?.client || "—";
+  document.querySelector("#report-cycle-period").textContent = cycle?.display_text || "—";
+  document.querySelector("#report-cycle-selection").dataset.status = cycle ? "selected" : "empty";
+  let firstIncomplete = null;
+  REPORT_MODULES.forEach(([name, field, label]) => {
+    const item = document.querySelector(`[data-report-module="${name}"]`);
+    const status = cycle?.[field] || "missing";
+    item.dataset.status = status;
+    item.querySelector("small").textContent = status === "confirmed" ? "✓ 已确认"
+      : status === "draft" ? "● 待确认" : "○ 未完成";
+    item.querySelector("button").hidden = status === "confirmed";
+    if (!firstIncomplete && status !== "confirmed") firstIncomplete = { label, status };
+  });
+  const ready = Boolean(cycle) && !firstIncomplete;
+  const message = document.querySelector("#report-cycle-ready-message");
+  message.dataset.status = ready ? "ready" : (cycle ? "blocked" : "empty");
+  message.textContent = ready
+    ? "周报数据已准备完成，可以生成周报。"
+    : cycle ? reportModuleHint(firstIncomplete.label, firstIncomplete.status) : "请选择一个报告周期。";
+  reportCycleGenerateButton.disabled = !ready || reportState.isGenerating;
+  const label = reportCycleGenerateButton.querySelector("span");
+  if (reportState.isGenerating) label.textContent = "正在生成周报…";
+  else if (ready) label.textContent = reportState.reportId ? "重新生成周报" : "生成周报";
+  else label.textContent = "等待数据准备完成";
+}
+
+function selectReportCycle(value) {
+  reportState.selectedCycle = reportState.cycles.find((cycle) => cycleKey(cycle) === value) || null;
+  resetReportResult();
+  hideReportError();
+  renderReportCycleReadiness();
+}
+
+async function loadReportCycles() {
+  reportCycleSelect.disabled = true;
+  reportCycleSelect.innerHTML = '<option value="">正在读取报告周期…</option>';
+  try {
+    const response = await fetch("/api/v1/weekly-report/report-cycles");
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    reportState.cycles = payload.cycles || [];
+    reportState.cyclesLoaded = true;
+    reportCycleSelect.replaceChildren();
+    if (!reportState.cycles.length) {
+      reportCycleSelect.appendChild(new Option("暂无可用报告周期", ""));
+      selectReportCycle("");
+      return;
+    }
+    reportState.cycles.forEach((cycle) => reportCycleSelect.appendChild(
+      new Option(reportCycleOptionLabel(cycle), cycleKey(cycle)),
+    ));
+    reportCycleSelect.value = cycleKey(reportState.cycles[0]);
+    selectReportCycle(reportCycleSelect.value);
+  } catch (error) {
+    reportState.cyclesLoaded = false;
+    reportCycleSelect.innerHTML = '<option value="">周期读取失败</option>';
+    showReportError(/fetch/i.test(error.message) ? "无法读取报告周期，请确认服务正在运行。" : error.message);
+    renderReportCycleReadiness();
+  } finally {
+    reportCycleSelect.disabled = false;
+  }
+}
+
+async function goToReportModule(viewName) {
+  const cycle = reportState.selectedCycle;
+  navigate(viewName);
+  if (!cycle) return;
+  const value = cycleKey(cycle);
+  if (viewName === "hot-intent" && state.cyclesLoaded && state.cycles.some((item) => cycleKey(item) === value)) {
+    hotIntentCycleSelect.value = value;
+    await selectHotIntentCycle(value);
+  }
+  if (viewName === "unknown-question" && unknownState.cyclesLoaded && unknownState.cycles.some((item) => cycleKey(item) === value)) {
+    unknownCycleSelect.value = value;
+    await selectUnknownCycle(value);
+  }
+}
+
 function hideReportError() {
   reportGenerationError.hidden = true;
   reportGenerationError.textContent = "";
@@ -1540,12 +1642,14 @@ function resetReportResult() {
   reportOpenButton.disabled = true;
   reportDownloadButton.disabled = true;
   reportAiReadDownloadButton.disabled = true;
+  reportAiReadAction.hidden = true;
   reportGenerationResults.hidden = true;
   reportResultPlaceholder.hidden = false;
   reportResultPlaceholder.classList.remove("analyzing");
   document.querySelector("#report-empty-title").textContent = "等待生成周报";
-  document.querySelector("#report-empty-copy").textContent = "上传六份Excel后点击“生成周报”，结果将在此处提供。";
+  document.querySelector("#report-empty-copy").textContent = "选择报告周期并确认三个模块均已完成后，点击“生成周报”。";
   document.querySelector("#report-result-description").textContent = "生成完成后可直接打开或下载HTML周报";
+  document.querySelector("#report-result-client").textContent = "—";
 }
 
 function setReportFile(kind, file) {
@@ -1617,12 +1721,16 @@ function updateReportReadiness() {
 
 function setReportGenerating(isGenerating) {
   reportState.isGenerating = isGenerating;
+  reportCycleSelect.disabled = isGenerating;
+  reportCycleGenerateButton.setAttribute("aria-busy", String(isGenerating));
+  reportCycleGenerateButton.classList.toggle("loading", isGenerating);
   reportGenerateButton.setAttribute("aria-busy", String(isGenerating));
   reportGenerateButton.classList.toggle("loading", isGenerating);
   document.querySelectorAll("#view-weekly-report .report-dropzone input, #view-weekly-report .remove-file, #report-new-questions").forEach((element) => {
     element.disabled = isGenerating;
   });
   updateReportReadiness();
+  renderReportCycleReadiness();
 }
 
 function renderReportResult(payload) {
@@ -1632,12 +1740,59 @@ function renderReportResult(payload) {
   reportOpenButton.disabled = false;
   reportDownloadButton.disabled = false;
   reportAiReadDownloadButton.disabled = !payload.ai_read_download_url;
+  reportAiReadAction.hidden = !payload.ai_read_download_url;
   document.querySelector("#report-status").textContent = payload.message || "生成完成";
+  document.querySelector("#report-result-client").textContent = payload.client || reportState.selectedCycle?.client || "—";
   document.querySelector("#report-period").textContent = payload.report_period.display_text;
   document.querySelector("#report-result-description").textContent = `生成完成 · ${payload.report_period.display_text}`;
 }
 
-async function runReportGeneration() {
+async function runCycleReportGeneration() {
+  if (reportState.isGenerating || !reportState.selectedCycle) return;
+  const incomplete = REPORT_MODULES.find(([, field]) => reportState.selectedCycle[field] !== "confirmed");
+  if (incomplete) {
+    showReportError(reportModuleHint(incomplete[2], reportState.selectedCycle[incomplete[1]]));
+    return;
+  }
+  hideReportError();
+  resetReportResult();
+  setReportGenerating(true);
+  reportResultPlaceholder.classList.add("analyzing");
+  document.querySelector("#report-empty-title").textContent = "正在生成周报";
+  document.querySelector("#report-empty-copy").textContent = "正在读取三个已确认模块并生成HTML，请稍候…";
+  document.querySelector("#report-result-description").textContent = "正在汇总本报告周期的确认数据";
+  const cycle = reportState.selectedCycle;
+  try {
+    const response = await fetch("/api/v1/weekly-report/generate-from-cycle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client: cycle.client,
+        start_date: cycle.start_date,
+        end_date: cycle.end_date,
+      }),
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    reportState.reportId = payload.report_id;
+    reportState.openUrl = payload.open_url;
+    reportState.downloadUrl = payload.download_url;
+    reportState.downloadName = payload.file_name;
+    renderReportResult(payload);
+    showToast("周报生成完成，可以打开或下载HTML。");
+  } catch (error) {
+    const message = /fetch/i.test(error.message) ? "无法连接本地生成服务，请确认服务正在运行。" : error.message;
+    resetReportResult();
+    document.querySelector("#report-empty-title").textContent = "周报生成失败";
+    document.querySelector("#report-empty-copy").textContent = message;
+    document.querySelector("#report-result-description").textContent = "请根据提示完成对应模块后重试";
+    showReportError(message);
+  } finally {
+    setReportGenerating(false);
+  }
+}
+
+async function runLegacyReportGeneration() {
   if (reportState.isGenerating) return;
   const missingFiles = REPORT_REQUIRED_FILES.filter(([kind]) => !reportState[kind]);
   if (missingFiles.length) {
@@ -1917,7 +2072,12 @@ unknownAnalyzeButton.addEventListener("click", runUnknownAnalysis);
 unknownDownloadButton.addEventListener("click", downloadUnknownResult);
 unknownCycleSelect.addEventListener("change", () => selectUnknownCycle(unknownCycleSelect.value));
 unknownConfirmButton.addEventListener("click", confirmUnknownResult);
-reportGenerateButton.addEventListener("click", runReportGeneration);
+reportCycleSelect.addEventListener("change", () => selectReportCycle(reportCycleSelect.value));
+reportCycleGenerateButton.addEventListener("click", runCycleReportGeneration);
+document.querySelectorAll("[data-report-go]").forEach((button) => {
+  button.addEventListener("click", () => goToReportModule(button.dataset.reportGo));
+});
+reportGenerateButton.addEventListener("click", runLegacyReportGeneration);
 reportOpenButton.addEventListener("click", openReportResult);
 reportDownloadButton.addEventListener("click", downloadReportResult);
 reportAiReadDownloadButton.addEventListener("click", downloadReportAiReadResult);

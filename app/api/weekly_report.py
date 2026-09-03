@@ -28,10 +28,12 @@ from app.services.report_cycle_weekly_report import (
     CycleWeeklyReportError,
     generate_weekly_report_from_cycle,
 )
+from app.services.report_cycle_store import ReportCycleStore, ReportCycleStoreError
 
 
 router = APIRouter(prefix="/weekly-report", tags=["weekly-report"])
 logger = logging.getLogger(__name__)
+cycle_store = ReportCycleStore()
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_NEW_QUESTIONS_CHARS = 50_000
@@ -54,6 +56,36 @@ class GenerateFromCycleRequest(BaseModel):
     client: str
     start_date: date
     end_date: date
+
+
+@router.get("/report-cycles")
+async def report_cycles() -> dict[str, object]:
+    """List real stored cycles and their three module readiness states."""
+
+    try:
+        cycles = []
+        for record in cycle_store.list_cycles(require_confirmed=False):
+            cleaned = record.cleaned_data
+            period = cleaned["reportPeriod"]
+            start = date.fromisoformat(period["startDate"])
+            end = date.fromisoformat(period["endDate"])
+            statuses = cycle_store.module_statuses(cleaned["client"], start, end)
+            cycles.append({
+                "client": cleaned["client"],
+                "start_date": period["startDate"],
+                "end_date": period["endDate"],
+                "display_text": period["displayText"],
+                "cleaned_data_status": statuses["cleanedData"],
+                "hot_intent_status": statuses["hotIntent"],
+                "unknown_issue_status": statuses["unknownIssue"],
+                "ready": all(value == "confirmed" for value in statuses.values()),
+            })
+        return {"cycles": cycles}
+    except ReportCycleStoreError:
+        logger.exception("周报报告周期列表读取失败")
+        raise _request_error(
+            "CYCLE_LIST_FAILED", "报告周期列表读取失败，请稍后重试。", 500
+        ) from None
 
 
 def _request_error(code: str, message: str, status_code: int = 400) -> HTTPException:
@@ -215,6 +247,7 @@ async def generate_from_cycle(request: GenerateFromCycleRequest) -> dict[str, ob
         return {
             "status": "completed",
             "message": "周报生成完成",
+            "client": request.client,
             "report_id": report_id,
             "file_name": OUTPUT_FILENAME,
             "open_url": f"/api/v1/weekly-report/open/{report_id}",

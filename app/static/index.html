@@ -6,7 +6,7 @@
     <meta name="description" content="AI 报告工作台——从原始数据到清晰洞察" />
     <title>AI 报告工作台</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=0.1.7" />
+    <link rel="stylesheet" href="/assets/styles.css?v=0.1.8" />
   </head>
   <body>
     <div class="app-shell">
@@ -497,16 +497,46 @@
             <section class="unknown-process-card" aria-labelledby="report-process-title">
               <div class="unknown-process-heading">
                 <b id="report-process-title">生成流程</b>
-                <small>业务数据只来自上传Excel和本期新增问题</small>
+                <small>直接汇总本报告周期已经人工确认的数据</small>
               </div>
-              <div class="unknown-process-flow" aria-label="上传原始数据，自动生成标准数据，构建周报数据，生成HTML周报">
-                <span>上传原始数据</span><i aria-hidden="true">→</i>
-                <span>生成标准AI读取数据</span><i aria-hidden="true">→</i>
-                <span>构建周报数据</span><i aria-hidden="true">→</i>
+              <div class="unknown-process-flow" aria-label="选择报告周期，检查模块状态，生成HTML周报，打开或下载">
+                <span>选择报告周期</span><i aria-hidden="true">→</i>
+                <span>检查三个模块</span><i aria-hidden="true">→</i>
+                <span>一键生成周报</span><i aria-hidden="true">→</i>
                 <span>打开或下载周报</span>
               </div>
             </section>
 
+            <section class="panel report-cycle-panel" aria-labelledby="report-cycle-panel-title">
+              <div class="panel-header">
+                <div><span class="step-number">01</span><div><h3 id="report-cycle-panel-title">选择报告周期</h3><p>系统将直接读取本周期三个模块的确认结果</p></div></div>
+                <span class="privacy-note"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.3 7 10 4.1-1.7 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>本地读取</span>
+              </div>
+              <div class="report-cycle-selector">
+                <label class="cycle-select-label"><span>报告周期</span><select id="report-cycle-select"><option value="">正在读取报告周期…</option></select></label>
+                <div class="report-cycle-selection" id="report-cycle-selection" data-status="empty">
+                  <div><span>客户</span><strong id="report-cycle-client">—</strong></div>
+                  <div><span>报告周期</span><strong id="report-cycle-period">—</strong></div>
+                </div>
+              </div>
+              <div class="report-module-readiness" aria-label="数据准备情况">
+                <div data-report-module="cleanedData" data-status="missing"><i></i><div><b>数据清洗</b><small>正在读取状态</small></div><button type="button" data-report-go="data-cleaning">去处理</button></div>
+                <div data-report-module="hotIntent" data-status="missing"><i></i><div><b>热门意图分析</b><small>正在读取状态</small></div><button type="button" data-report-go="hot-intent">去处理</button></div>
+                <div data-report-module="unknownIssue" data-status="missing"><i></i><div><b>未知问题分析</b><small>正在读取状态</small></div><button type="button" data-report-go="unknown-question">去处理</button></div>
+              </div>
+              <div class="report-cycle-ready-message" id="report-cycle-ready-message" data-status="empty">请选择一个报告周期。</div>
+              <div class="analysis-error" id="report-generation-error" role="alert" hidden></div>
+              <div class="panel-actions report-cycle-actions">
+                <p>三个模块均已确认后即可生成，无需再次上传文件。</p>
+                <button class="primary-button" type="button" id="report-cycle-generate-button" disabled>
+                  <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg>
+                  <span>等待数据准备完成</span>
+                </button>
+              </div>
+            </section>
+
+            <details class="report-legacy-workflow" id="report-legacy-workflow">
+              <summary><span>旧版文件生成方式（兼容）</span><small>仅用于历史回退；正常流程请直接选择报告周期</small></summary>
             <div class="workspace-grid report-workspace-grid">
               <section class="panel upload-panel">
                 <div class="panel-header">
@@ -581,7 +611,6 @@
                   <div><b>数据规则与固定模板已就绪</b><p>网页调用已验证的原始数据编排、report-data构建和HTML生成模块，不会重新实现计算规则。</p></div>
                 </div>
 
-                <div class="analysis-error" id="report-generation-error" role="alert" hidden></div>
                 <div class="panel-actions">
                   <p id="report-file-readiness"><span>0 / 6</span> 项文件已选择</p>
                   <button class="primary-button" type="button" id="report-generate-button" disabled>
@@ -605,6 +634,7 @@
                 </div>
               </aside>
             </div>
+            </details>
 
             <section class="panel results-panel report-results-panel">
               <div class="panel-header results-heading"><div><span class="step-number muted">03</span><div><h3>周报结果</h3><p id="report-result-description">生成完成后可直接打开或下载HTML周报</p></div></div></div>
@@ -617,13 +647,13 @@
                 <div class="report-result-card">
                   <span class="report-success-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></span>
                   <div class="report-result-copy"><span>生成状态</span><strong id="report-status">生成完成</strong><p>HTML已按固定模板生成，可直接在浏览器中打开。</p></div>
-                  <div class="report-period-card"><span>报告周期</span><strong id="report-period">—</strong></div>
+                  <div class="report-period-card"><span>客户</span><strong id="report-result-client">—</strong><span>报告周期</span><strong id="report-period">—</strong></div>
                 </div>
                 <div class="report-result-actions">
                   <button class="export-button report-open-button" type="button" id="report-open-button" disabled><svg viewBox="0 0 24 24"><path d="M4 12s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6Z"/><circle cx="12" cy="12" r="2.5"/></svg><span>打开HTML</span></button>
                   <button class="primary-button" type="button" id="report-download-button" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载HTML</span></button>
                 </div>
-                <div class="report-next-period-action">
+                <div class="report-next-period-action" id="report-ai-read-action" hidden>
                   <div><b>保存下一期所需数据</b><p>用于下一期生成周报时作为“上期AI读取数据表”上传。</p></div>
                   <button class="secondary-button" type="button" id="report-ai-read-download-button" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载本期AI读取数据</span></button>
                 </div>
@@ -652,6 +682,6 @@
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="/assets/app.js?v=0.2.0" type="module"></script>
+    <script src="/assets/app.js?v=0.2.1" type="module"></script>
   </body>
 </html>
