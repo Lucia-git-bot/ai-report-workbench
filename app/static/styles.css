@@ -639,7 +639,9 @@ svg { width: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-l
 .unknown-review-heading, .unknown-review-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .unknown-review-heading b { color: #1e3a5f; font-size: 13px; }
 .unknown-review-heading p, .unknown-review-footer small { margin: 4px 0 0; color: var(--soft); font-size: 10px; }
-.unknown-review-heading > span { color: #64748b; font-size: 10px; white-space: nowrap; }
+.unknown-review-heading > span, .unknown-review-heading-actions > span { color: #64748b; font-size: 10px; white-space: nowrap; }
+.unknown-review-heading-actions { display: flex; align-items: center; gap: 10px; }
+.unknown-review-heading-actions .secondary-button { height: 34px; padding: 0 11px; font-size: 9px; }
 .unknown-review-list { margin: 14px 0; display: grid; gap: 10px; }
 .unknown-review-item { padding: 12px; border: 1px solid #e2e8f0; border-radius: 10px; display: grid; grid-template-columns: minmax(220px, 1.2fr) 120px minmax(240px, 1fr); align-items: end; gap: 12px; background: #fff; }
 .unknown-review-evidence b, .unknown-review-evidence span, .unknown-review-evidence p { display: block; }
@@ -647,6 +649,10 @@ svg { width: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-l
 .unknown-review-evidence span, .unknown-review-evidence p { margin: 4px 0 0; color: #64748b; font-size: 9px; }
 .unknown-review-item label { display: grid; gap: 5px; color: #64748b; font-size: 9px; }
 .unknown-review-item select, .unknown-review-item input { width: 100%; height: 36px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--ink); background: #fff; font: inherit; font-size: 10px; }
+.unknown-review-extra { grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.2fr) auto; }
+.unknown-review-remove, .unknown-add-manual-button { min-height: 32px; padding: 0 9px; border: 1px solid #cbd5e1; border-radius: 7px; color: #475569; background: #fff; font: inherit; font-size: 9px; cursor: pointer; }
+.unknown-review-remove:hover, .unknown-add-manual-button:hover { color: var(--blue); border-color: #93b4f5; background: var(--blue-soft); }
+.unknown-add-manual-button:disabled { color: #94a3b8; border-color: #e2e8f0; background: #f8fafc; cursor: default; }
 .unknown-review-empty { margin: 0; padding: 18px; border: 1px dashed #cbd5e1; border-radius: 9px; color: #64748b; text-align: center; font-size: 10px; }
 .unknown-review-footer strong { display: block; color: #334155; font-size: 11px; }
 [data-unknown-panel="new"] th:nth-child(1) { width: 25%; }
@@ -658,10 +664,11 @@ svg { width: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-l
 [data-unknown-panel="covered"] th:nth-child(3) { width: 12%; text-align: center; }
 [data-unknown-panel="covered"] th:nth-child(4) { width: 32%; }
 [data-unknown-panel="manual"] .unknown-result-table { min-width: 920px; }
-[data-unknown-panel="manual"] th:nth-child(1) { width: 31%; }
-[data-unknown-panel="manual"] th:nth-child(2) { width: 25%; }
-[data-unknown-panel="manual"] th:nth-child(3) { width: 24%; }
-[data-unknown-panel="manual"] th:nth-child(4) { width: 20%; }
+[data-unknown-panel="manual"] th:nth-child(1) { width: 27%; }
+[data-unknown-panel="manual"] th:nth-child(2) { width: 22%; }
+[data-unknown-panel="manual"] th:nth-child(3) { width: 21%; }
+[data-unknown-panel="manual"] th:nth-child(4) { width: 17%; }
+[data-unknown-panel="manual"] th:nth-child(5) { width: 13%; }
 
 /* Report-cycle data cleaning */
 .cleaning-workspace-grid { grid-template-columns: minmax(0, 1fr) 280px; }
@@ -922,6 +929,7 @@ svg { width: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-l
   .unknown-results-panel .results-heading { gap: 14px; flex-direction: column; }
   .unknown-results-panel .export-button { width: 100%; justify-content: center; }
   .unknown-review-heading, .unknown-review-footer { align-items: stretch; flex-direction: column; }
+  .unknown-review-heading-actions { align-items: stretch; flex-direction: column; }
   .unknown-review-item { grid-template-columns: 1fr; }
   .unknown-review-footer .primary-button { width: 100%; }
   .report-result-card { grid-template-columns: auto 1fr; }

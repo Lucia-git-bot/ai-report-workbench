@@ -6,7 +6,7 @@
     <meta name="description" content="AI 报告工作台——从原始数据到清晰洞察" />
     <title>AI 报告工作台</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=0.1.8" />
+    <link rel="stylesheet" href="/assets/styles.css?v=0.1.9" />
   </head>
   <body>
     <div class="app-shell">
@@ -473,11 +473,11 @@
                   <div class="unknown-table-wrap"><table class="unknown-result-table"><thead><tr><th>标准问法</th><th>匹配知识库问题</th><th>匹配率</th><th>判断理由</th></tr></thead><tbody id="unknown-covered-body"></tbody></table></div>
                 </section>
                 <section class="unknown-tab-panel" data-unknown-panel="manual" hidden>
-                  <div class="unknown-table-wrap"><table class="unknown-result-table"><thead><tr><th>原始问题</th><th>AI推断问法</th><th>不确定原因</th><th>建议确认点</th></tr></thead><tbody id="unknown-manual-body"></tbody></table></div>
+                  <div class="unknown-table-wrap"><table class="unknown-result-table"><thead><tr><th>原始问题</th><th>AI推断问法</th><th>不确定原因</th><th>建议确认点</th><th>操作</th></tr></thead><tbody id="unknown-manual-body"></tbody></table></div>
                 </section>
 
                 <section class="unknown-review-section" id="unknown-review-section">
-                  <div class="unknown-review-heading"><div><b id="unknown-review-title">未知问题分析结果待确认</b><p>请逐项选择保留或不保留；保留时可编辑最终问题文本。</p></div><span id="unknown-review-count">0 / 0 已审核</span></div>
+                  <div class="unknown-review-heading"><div><b id="unknown-review-title">未知问题分析结果待确认</b><p>统一审核AI候选、人工加入及自定义补充的问题。</p></div><div class="unknown-review-heading-actions"><span id="unknown-review-count">0 / 0 已审核</span><button class="secondary-button" type="button" id="unknown-add-custom-button">+ 自定义添加问题</button></div></div>
                   <div class="unknown-review-list" id="unknown-review-list"></div>
                   <div class="unknown-review-footer"><div><strong id="unknown-review-cycle">请选择报告周期</strong><small id="unknown-confirmed-at">确认时间：—</small></div><button class="primary-button" type="button" id="unknown-confirm-button" disabled><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/><circle cx="12" cy="12" r="9"/></svg><span>确认本期新增问题</span></button></div>
                 </section>
@@ -682,6 +682,6 @@
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="/assets/app.js?v=0.2.1" type="module"></script>
+    <script src="/assets/app.js?v=0.2.2" type="module"></script>
   </body>
 </html>

@@ -220,18 +220,43 @@ def _validate_unknown_issue_data(data: Mapping[str, Any]) -> tuple[str, date, da
     if candidate_reviews is not None:
         if not isinstance(candidate_reviews, list) or not isinstance(final_questions, list):
             raise ReportCycleIntegrityError("未知问题人工审核结果格式无效。")
-        reviewed_ids = [
-            item.get("issueId") for item in candidate_reviews if isinstance(item, Mapping)
-        ]
-        if len(reviewed_ids) != len(candidate_reviews) or len(set(reviewed_ids)) != len(reviewed_ids):
-            raise ReportCycleIntegrityError("未知问题人工审核的问题组标识缺失或重复。")
-        if set(reviewed_ids) != set(candidate_ids):
-            raise ReportCycleIntegrityError("必须完整审核全部新增问题候选。")
+        manual_ids = {
+            item.get("issueId") for item in analysis["manualReview"] if isinstance(item, Mapping)
+        }
+        reviewed_keys: list[tuple[str, str]] = []
+        reviewed_candidate_ids: set[str] = set()
+        retained_texts: set[str] = set()
         for item in candidate_reviews:
+            if not isinstance(item, Mapping):
+                raise ReportCycleIntegrityError("未知问题人工审核结果必须为对象。")
+            source_type = item.get("sourceType", "ai_candidate")
+            source_id = item.get("sourceId") or item.get("issueId")
+            if source_type not in {"ai_candidate", "manual_confirm", "manual_add"}:
+                raise ReportCycleIntegrityError("未知问题人工审核来源无效。")
+            if not isinstance(source_id, str) or not source_id.strip():
+                raise ReportCycleIntegrityError("未知问题人工审核来源标识不能为空。")
+            key = (source_type, source_id.strip())
+            if key in reviewed_keys:
+                raise ReportCycleIntegrityError("未知问题人工审核来源重复。")
+            reviewed_keys.append(key)
+            if source_type == "ai_candidate":
+                if source_id not in candidate_ids:
+                    raise ReportCycleIntegrityError("未知问题人工审核引用了无效的新增FAQ候选。")
+                reviewed_candidate_ids.add(source_id)
+            elif source_type == "manual_confirm" and source_id not in manual_ids:
+                raise ReportCycleIntegrityError("未知问题人工审核引用了无效的部分匹配项。")
             if not isinstance(item.get("retained"), bool):
                 raise ReportCycleIntegrityError("候选问题保留状态必须为布尔值。")
-            if not isinstance(item.get("questionText"), str) or not item["questionText"].strip():
+            question = item.get("questionText")
+            if not isinstance(question, str) or not question.strip():
                 raise ReportCycleIntegrityError("候选问题的最终文本不能为空。")
+            if item["retained"]:
+                normalized = question.strip()
+                if normalized in retained_texts:
+                    raise ReportCycleIntegrityError("本期新增问题存在完全相同的重复文本。")
+                retained_texts.add(normalized)
+        if reviewed_candidate_ids != set(candidate_ids):
+            raise ReportCycleIntegrityError("必须完整审核全部新增问题候选。")
         retained = [item for item in candidate_reviews if item["retained"]]
         if final_questions != retained:
             raise ReportCycleIntegrityError("finalNewQuestions必须只包含人工确认保留的问题。")
@@ -607,38 +632,77 @@ class ReportCycleStore:
             candidates = {
                 item["issueId"]: item for item in analysis["finalNewFaqCandidates"]
             }
-            submitted: dict[str, Mapping[str, Any]] = {}
+            groups = {
+                item["issueId"]: item for item in analysis["classification"]["allGroups"]
+            }
+            manual_items = {
+                item["issueId"]: item for item in analysis["manualReview"]
+            }
+            submitted_candidates: dict[str, Mapping[str, Any]] = {}
+            submitted_extras: list[Mapping[str, Any]] = []
+            submitted_keys: set[tuple[str, str]] = set()
+            retained_texts: set[str] = set()
             for index, item in enumerate(decisions, start=1):
                 if not isinstance(item, Mapping):
                     raise ReportCycleIntegrityError(f"第{index}项人工审核结果必须为对象。")
-                issue_id = str(item.get("issueId") or "").strip()
-                if issue_id not in candidates:
-                    raise ReportCycleIntegrityError(f"人工审核引用了无效的问题组：{issue_id or '空'}。")
-                if issue_id in submitted:
-                    raise ReportCycleIntegrityError(f"人工审核重复提交问题组：{issue_id}。")
+                source_type = str(item.get("sourceType") or "ai_candidate").strip()
+                source_id = str(item.get("sourceId") or item.get("issueId") or "").strip()
+                if source_type not in {"ai_candidate", "manual_confirm", "manual_add"}:
+                    raise ReportCycleIntegrityError(f"第{index}项人工审核来源无效。")
+                if not source_id:
+                    raise ReportCycleIntegrityError(f"第{index}项人工审核来源标识不能为空。")
+                key = (source_type, source_id)
+                if key in submitted_keys:
+                    raise ReportCycleIntegrityError(f"人工审核重复提交来源：{source_id}。")
+                submitted_keys.add(key)
                 retained = item.get("retained")
                 if not isinstance(retained, bool):
-                    raise ReportCycleIntegrityError(f"问题组{issue_id}缺少明确的保留状态。")
-                question = str(
-                    item.get("questionText") or candidates[issue_id]["standardQuestion"]
-                ).strip()
+                    raise ReportCycleIntegrityError(f"问题{source_id}缺少明确的保留状态。")
+                if source_type == "ai_candidate":
+                    if source_id not in candidates:
+                        raise ReportCycleIntegrityError(f"人工审核引用了无效的问题组：{source_id}。")
+                    source_item = candidates[source_id]
+                    default_question = source_item["standardQuestion"]
+                    category = source_item.get("category", "")
+                elif source_type == "manual_confirm":
+                    if source_id not in manual_items or source_id not in groups:
+                        raise ReportCycleIntegrityError(f"人工审核引用了无效的部分匹配项：{source_id}。")
+                    source_item = groups[source_id]
+                    default_question = source_item["standardQuestion"]
+                    category = source_item.get("category", "")
+                else:
+                    default_question = ""
+                    category = ""
+                question = str(item.get("questionText") or default_question).strip()
                 if not question:
-                    raise ReportCycleIntegrityError(f"问题组{issue_id}的最终问题文本不能为空。")
-                submitted[issue_id] = {
-                    "issueId": issue_id,
+                    raise ReportCycleIntegrityError(f"问题{source_id}的最终问题文本不能为空。")
+                if retained:
+                    normalized = question
+                    if normalized in retained_texts:
+                        raise ReportCycleIntegrityError("本期新增问题存在完全相同的重复文本。")
+                    retained_texts.add(normalized)
+                normalized_item = {
+                    "issueId": source_id,
+                    "sourceType": source_type,
+                    "sourceId": source_id,
                     "questionText": question,
                     "retained": retained,
-                    "category": candidates[issue_id].get("category", ""),
-                    "sourceStandardQuestion": candidates[issue_id]["standardQuestion"],
+                    "category": category,
+                    "sourceStandardQuestion": default_question or question,
                 }
-            if set(submitted) != set(candidates):
-                missing = sorted(set(candidates) - set(submitted))
+                if source_type == "ai_candidate":
+                    submitted_candidates[source_id] = normalized_item
+                else:
+                    submitted_extras.append(normalized_item)
+            if set(submitted_candidates) != set(candidates):
+                missing = sorted(set(candidates) - set(submitted_candidates))
                 raise ReportCycleIntegrityError(
                     f"人工审核尚未覆盖全部新增问题候选：{missing}。"
                 )
             analysis["candidateReviews"] = [
-                submitted[item["issueId"]] for item in analysis["finalNewFaqCandidates"]
-            ]
+                submitted_candidates[item["issueId"]]
+                for item in analysis["finalNewFaqCandidates"]
+            ] + submitted_extras
             analysis["finalNewQuestions"] = [
                 item for item in analysis["candidateReviews"] if item["retained"]
             ]

@@ -56,6 +56,9 @@ const unknownState = {
   confirmedAt: null,
   candidates: [],
   candidateReviews: null,
+  manualReview: [],
+  extraReviewItems: [],
+  customSequence: 0,
   analysisId: null,
   downloadUrl: null,
   downloadName: null,
@@ -112,6 +115,7 @@ const unknownAnalyzeButton = document.querySelector("#unknown-analyze-button");
 const unknownDownloadButton = document.querySelector("#unknown-download-button");
 const unknownCycleSelect = document.querySelector("#unknown-cycle-select");
 const unknownConfirmButton = document.querySelector("#unknown-confirm-button");
+const unknownAddCustomButton = document.querySelector("#unknown-add-custom-button");
 const unknownAnalysisError = document.querySelector("#unknown-analysis-error");
 const unknownResultPlaceholder = document.querySelector("#unknown-result-placeholder");
 const unknownAnalysisResults = document.querySelector("#unknown-analysis-results");
@@ -754,8 +758,118 @@ function unknownCycleLabel(cycle) {
 function updateUnknownReviewReadiness() {
   const selects = Array.from(document.querySelectorAll("[data-unknown-review-decision]"));
   const reviewed = selects.filter((select) => select.value === "keep" || select.value === "reject").length;
-  document.querySelector("#unknown-review-count").textContent = `${reviewed} / ${selects.length} 已审核`;
-  unknownConfirmButton.disabled = unknownState.status !== "draft" || reviewed !== selects.length || unknownState.isAnalyzing;
+  const extras = Array.from(document.querySelectorAll('.unknown-review-item[data-source-type]:not([data-source-type="ai_candidate"])'));
+  const completedExtras = extras.filter((item) => item.querySelector("[data-unknown-final-question]").value.trim()).length;
+  document.querySelector("#unknown-review-count").textContent = `${reviewed + completedExtras} / ${selects.length + extras.length} 已审核`;
+  unknownConfirmButton.disabled = unknownState.status !== "draft" || reviewed !== selects.length
+    || completedExtras !== extras.length || unknownState.isAnalyzing;
+  unknownAddCustomButton.disabled = unknownState.status !== "draft" || unknownState.isAnalyzing;
+}
+
+function unknownReviewSourceLabel(sourceType) {
+  if (sourceType === "manual_confirm") return "部分匹配 / 人工加入";
+  if (sourceType === "manual_add") return "人工自定义";
+  return "系统新增FAQ候选";
+}
+
+function retainedUnknownQuestionTexts() {
+  return Array.from(document.querySelectorAll(".unknown-review-item")).flatMap((item) => {
+    const decision = item.querySelector("[data-unknown-review-decision]");
+    if (decision && decision.value !== "keep") return [];
+    const text = item.querySelector("[data-unknown-final-question]").value.trim();
+    return text ? [text] : [];
+  });
+}
+
+function syncManualReviewAddButtons() {
+  const added = new Set(unknownState.extraReviewItems
+    .filter((item) => item.sourceType === "manual_confirm")
+    .map((item) => item.sourceId));
+  document.querySelectorAll("[data-add-manual-question]").forEach((button) => {
+    const isAdded = added.has(button.dataset.addManualQuestion);
+    button.disabled = isAdded || unknownState.status !== "draft";
+    button.textContent = isAdded ? "已加入" : "加入本期新增问题";
+  });
+}
+
+function appendUnknownExtraReviewItem(review, confirmed) {
+  document.querySelector("#unknown-review-list .unknown-review-empty")?.remove();
+  const item = document.createElement("article");
+  item.className = "unknown-review-item unknown-review-extra";
+  item.dataset.issueId = review.issueId || review.sourceId;
+  item.dataset.sourceType = review.sourceType;
+  item.dataset.sourceId = review.sourceId;
+  item.innerHTML = `<div class="unknown-review-evidence"><b>${escapeHtml(unknownReviewSourceLabel(review.sourceType))}</b><span>${escapeHtml(review.sourceStandardQuestion || "人工补充")}</span><p>可修改最终问题文本；不需要时可从确认区删除。</p></div><label class="unknown-final-question"><span>最终问题文本</span><input data-unknown-final-question type="text" maxlength="500" value="${escapeHtml(review.questionText || "")}" /></label><button class="unknown-review-remove" type="button">删除</button>`;
+  const input = item.querySelector("[data-unknown-final-question]");
+  const remove = item.querySelector(".unknown-review-remove");
+  input.disabled = confirmed;
+  remove.hidden = confirmed;
+  input.addEventListener("input", updateUnknownReviewReadiness);
+  remove.addEventListener("click", () => {
+    unknownState.extraReviewItems = unknownState.extraReviewItems.filter(
+      (entry) => !(entry.sourceType === review.sourceType && entry.sourceId === review.sourceId),
+    );
+    item.remove();
+    const list = document.querySelector("#unknown-review-list");
+    if (!list.querySelector(".unknown-review-item")) {
+      const empty = document.createElement("p");
+      empty.className = "unknown-review-empty";
+      empty.textContent = "本期暂无候选新增问题，可直接确认。也可逐条自定义补充。";
+      list.appendChild(empty);
+    }
+    syncManualReviewAddButtons();
+    updateUnknownReviewReadiness();
+  });
+  document.querySelector("#unknown-review-list").appendChild(item);
+  return item;
+}
+
+function addManualReviewQuestion(manualItem) {
+  if (unknownState.status !== "draft") return;
+  if (unknownState.extraReviewItems.some(
+    (item) => item.sourceType === "manual_confirm" && item.sourceId === manualItem.issue_id,
+  )) {
+    showUnknownError("该问题已加入本期新增问题。");
+    return;
+  }
+  const question = String(manualItem.standard_question || "").trim();
+  if (retainedUnknownQuestionTexts().some((text) => text === question)) {
+    showUnknownError("该问题已加入本期新增问题。");
+    return;
+  }
+  hideUnknownError();
+  const review = {
+    issueId: manualItem.issue_id,
+    sourceType: "manual_confirm",
+    sourceId: manualItem.issue_id,
+    questionText: question,
+    retained: true,
+    sourceStandardQuestion: question,
+  };
+  unknownState.extraReviewItems.push(review);
+  const element = appendUnknownExtraReviewItem(review, false);
+  syncManualReviewAddButtons();
+  updateUnknownReviewReadiness();
+  element.querySelector("[data-unknown-final-question]").focus();
+  showToast("已加入本期新增问题确认区。");
+}
+
+function addCustomUnknownQuestion() {
+  if (unknownState.status !== "draft" || unknownState.isAnalyzing) return;
+  unknownState.customSequence += 1;
+  const sourceId = `manual-add-${Date.now()}-${unknownState.customSequence}`;
+  const review = {
+    issueId: sourceId,
+    sourceType: "manual_add",
+    sourceId,
+    questionText: "",
+    retained: true,
+    sourceStandardQuestion: "",
+  };
+  unknownState.extraReviewItems.push(review);
+  const element = appendUnknownExtraReviewItem(review, false);
+  updateUnknownReviewReadiness();
+  element.querySelector("[data-unknown-final-question]").focus();
 }
 
 function renderUnknownReview(payload) {
@@ -763,13 +877,19 @@ function renderUnknownReview(payload) {
   unknownState.confirmedAt = payload.cycle_binding?.confirmed_at || null;
   unknownState.candidates = payload.new_faq_candidates || [];
   unknownState.candidateReviews = payload.candidate_reviews;
-  const reviews = new Map((unknownState.candidateReviews || []).map((item) => [item.issueId, item]));
+  const savedReviews = unknownState.candidateReviews || [];
+  const reviews = new Map(savedReviews
+    .filter((item) => (item.sourceType || "ai_candidate") === "ai_candidate")
+    .map((item) => [item.sourceId || item.issueId, item]));
+  unknownState.extraReviewItems = savedReviews
+    .filter((item) => (item.sourceType || "ai_candidate") !== "ai_candidate")
+    .map((item) => ({ ...item }));
   const list = document.querySelector("#unknown-review-list");
   list.replaceChildren();
-  if (!unknownState.candidates.length) {
+  if (!unknownState.candidates.length && !unknownState.extraReviewItems.length) {
     const empty = document.createElement("p");
     empty.className = "unknown-review-empty";
-    empty.textContent = "本期暂无候选新增问题，可直接确认。";
+    empty.textContent = "本期暂无候选新增问题，可直接确认。也可逐条自定义补充。";
     list.appendChild(empty);
   }
   unknownState.candidates.forEach((candidate) => {
@@ -777,15 +897,19 @@ function renderUnknownReview(payload) {
     const item = document.createElement("article");
     item.className = "unknown-review-item";
     item.dataset.issueId = candidate.issue_id;
-    item.innerHTML = `<div class="unknown-review-evidence"><b>${escapeHtml(candidate.standard_question)}</b><span>${escapeHtml(candidate.category || "未分类")}｜${formatNumber(candidate.inquiry_count)}次</span><p>${escapeHtml(candidate.reason || candidate.recommendation || "AI建议新增FAQ")}</p></div><label><span>审核决定</span><select data-unknown-review-decision><option value="">请选择</option><option value="keep">保留</option><option value="reject">不保留</option></select></label><label class="unknown-final-question"><span>最终问题文本</span><input data-unknown-final-question type="text" maxlength="500" value="${escapeHtml(saved?.questionText || candidate.standard_question)}" /></label>`;
+    item.dataset.sourceType = "ai_candidate";
+    item.dataset.sourceId = candidate.issue_id;
+    item.innerHTML = `<div class="unknown-review-evidence"><b>${escapeHtml(candidate.standard_question)}</b><span>系统新增FAQ候选｜${escapeHtml(candidate.category || "未分类")}｜${formatNumber(candidate.inquiry_count)}次</span><p>${escapeHtml(candidate.reason || candidate.recommendation || "AI建议新增FAQ")}</p></div><label><span>审核决定</span><select data-unknown-review-decision><option value="">请选择</option><option value="keep">保留</option><option value="reject">不保留</option></select></label><label class="unknown-final-question"><span>最终问题文本</span><input data-unknown-final-question type="text" maxlength="500" value="${escapeHtml(saved?.questionText || candidate.standard_question)}" /></label>`;
     const select = item.querySelector("[data-unknown-review-decision]");
     if (saved) select.value = saved.retained ? "keep" : "reject";
     select.disabled = unknownState.status === "confirmed";
     item.querySelector("[data-unknown-final-question]").disabled = unknownState.status === "confirmed";
     select.addEventListener("change", updateUnknownReviewReadiness);
+    item.querySelector("[data-unknown-final-question]").addEventListener("input", updateUnknownReviewReadiness);
     list.appendChild(item);
   });
   const confirmed = unknownState.status === "confirmed";
+  unknownState.extraReviewItems.forEach((review) => appendUnknownExtraReviewItem(review, confirmed));
   document.querySelector("#unknown-review-title").textContent = confirmed
     ? "未知问题结果已确认" : "未知问题分析结果待确认";
   const cycle = unknownState.selectedCycle;
@@ -796,6 +920,7 @@ function renderUnknownReview(payload) {
   document.querySelector("#unknown-confirmed-at").textContent = unknownState.confirmedAt
     ? `确认时间：${unknownState.confirmedAt}` : "确认时间：待确认";
   unknownConfirmButton.querySelector("span").textContent = confirmed ? "已确认" : "确认本期新增问题";
+  syncManualReviewAddButtons();
   if (cycle) {
     cycle.unknown_issue_status = unknownState.status;
     const option = Array.from(unknownCycleSelect.options).find((entry) => entry.value === cycleKey(cycle));
@@ -871,6 +996,8 @@ function resetUnknownResults() {
   unknownState.confirmedAt = null;
   unknownState.candidates = [];
   unknownState.candidateReviews = null;
+  unknownState.manualReview = [];
+  unknownState.extraReviewItems = [];
   unknownDownloadButton.disabled = true;
   unknownAnalysisResults.hidden = true;
   unknownResultPlaceholder.hidden = false;
@@ -881,6 +1008,7 @@ function resetUnknownResults() {
   document.querySelector("#unknown-review-list").replaceChildren();
   document.querySelector("#unknown-review-count").textContent = "0 / 0 已审核";
   unknownConfirmButton.disabled = true;
+  unknownAddCustomButton.disabled = true;
 }
 
 function setUnknownFile(kind, file) {
@@ -957,8 +1085,8 @@ function setUnknownAnalyzing(isAnalyzing) {
     element.disabled = isAnalyzing;
   });
   unknownCycleSelect.disabled = isAnalyzing;
-  unknownConfirmButton.disabled = isAnalyzing || unknownState.status !== "draft";
   updateUnknownReadiness();
+  updateUnknownReviewReadiness();
 }
 
 function appendUnknownRows(body, rows, columns, emptyText) {
@@ -984,6 +1112,47 @@ function appendUnknownRows(body, rows, columns, emptyText) {
     });
     body.appendChild(row);
   });
+}
+
+function renderUnknownManualRows(rows) {
+  const body = document.querySelector("#unknown-manual-body");
+  body.replaceChildren();
+  if (!rows.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 5;
+    cell.className = "unknown-table-empty";
+    cell.textContent = "本次没有需要人工确认的问题。";
+    row.appendChild(cell);
+    body.appendChild(row);
+    return;
+  }
+  rows.forEach((item) => {
+    const row = document.createElement("tr");
+    [
+      item.original_questions.join("\n"),
+      formatInferredQuestion(item.standard_question),
+      item.uncertain_reason,
+      item.confirmation_point,
+    ].forEach((value, index) => {
+      const cell = document.createElement("td");
+      cell.textContent = value || "";
+      if (index === 0) cell.classList.add("original-questions");
+      if (index === 1) cell.classList.add("inferred-question");
+      row.appendChild(cell);
+    });
+    const actionCell = document.createElement("td");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "unknown-add-manual-button";
+    button.dataset.addManualQuestion = item.issue_id;
+    button.textContent = "加入本期新增问题";
+    button.addEventListener("click", () => addManualReviewQuestion(item));
+    actionCell.appendChild(button);
+    row.appendChild(actionCell);
+    body.appendChild(row);
+  });
+  syncManualReviewAddButtons();
 }
 
 function formatInferredQuestion(value) {
@@ -1037,17 +1206,8 @@ function renderUnknownResults(payload) {
     ],
     "本次没有判定为已有FAQ覆盖的问题。",
   );
-  appendUnknownRows(
-    document.querySelector("#unknown-manual-body"),
-    payload.manual_review,
-    [
-      { value: (item) => item.original_questions.join("\n"), className: "original-questions" },
-      { value: (item) => formatInferredQuestion(item.standard_question), className: "inferred-question" },
-      { value: (item) => item.uncertain_reason },
-      { value: (item) => item.confirmation_point },
-    ],
-    "本次没有需要人工确认的问题。",
-  );
+  unknownState.manualReview = payload.manual_review || [];
+  renderUnknownManualRows(unknownState.manualReview);
 
   selectUnknownTab("new");
   unknownResultPlaceholder.hidden = true;
@@ -1119,12 +1279,25 @@ async function confirmUnknownResult() {
   if (!unknownState.selectedCycle || unknownState.status !== "draft" || unknownState.isAnalyzing) return;
   const items = Array.from(document.querySelectorAll(".unknown-review-item"));
   const decisions = [];
+  const retainedTexts = new Set();
   for (const item of items) {
-    const decision = item.querySelector("[data-unknown-review-decision]").value;
+    const decisionInput = item.querySelector("[data-unknown-review-decision]");
+    const decision = decisionInput ? decisionInput.value : "keep";
     const questionText = item.querySelector("[data-unknown-final-question]").value.trim();
     if (!decision) return showUnknownError("请先完成所有候选问题的保留或不保留判断。");
     if (decision === "keep" && !questionText) return showUnknownError("保留的问题必须填写最终问题文本。");
-    decisions.push({ issueId: item.dataset.issueId, questionText, retained: decision === "keep" });
+    if (decision === "keep") {
+      const normalized = questionText;
+      if (retainedTexts.has(normalized)) return showUnknownError("存在完全相同的新增问题，请删除或修改重复项。");
+      retainedTexts.add(normalized);
+    }
+    decisions.push({
+      issueId: item.dataset.issueId,
+      sourceType: item.dataset.sourceType || "ai_candidate",
+      sourceId: item.dataset.sourceId || item.dataset.issueId,
+      questionText,
+      retained: decision === "keep",
+    });
   }
   unknownConfirmButton.disabled = true;
   unknownConfirmButton.querySelector("span").textContent = "正在确认…";
@@ -2072,6 +2245,7 @@ unknownAnalyzeButton.addEventListener("click", runUnknownAnalysis);
 unknownDownloadButton.addEventListener("click", downloadUnknownResult);
 unknownCycleSelect.addEventListener("change", () => selectUnknownCycle(unknownCycleSelect.value));
 unknownConfirmButton.addEventListener("click", confirmUnknownResult);
+unknownAddCustomButton.addEventListener("click", addCustomUnknownQuestion);
 reportCycleSelect.addEventListener("change", () => selectReportCycle(reportCycleSelect.value));
 reportCycleGenerateButton.addEventListener("click", runCycleReportGeneration);
 document.querySelectorAll("[data-report-go]").forEach((button) => {

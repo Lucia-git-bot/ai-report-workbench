@@ -69,7 +69,9 @@ class UploadRequestError(Exception):
 
 
 class FinalQuestionDecision(BaseModel):
-    issueId: str
+    issueId: str | None = None
+    sourceType: str = "ai_candidate"
+    sourceId: str | None = None
     questionText: str
     retained: bool
 
@@ -252,6 +254,7 @@ def _analysis_response(
     for item in analysis.manual_review:
         manual_review.append(
             {
+                "issue_id": item.issue.issue_id,
                 "original_questions": _original_questions(item.issue),
                 "standard_question": item.issue.standard_question,
                 "uncertain_reason": item.uncertain_reason,
@@ -326,6 +329,7 @@ def _stored_analysis_response(record: ReportCycleArtifactRecord) -> dict[str, ob
         possible = item.get("possibleMatch") or {}
         knowledge_item = possible.get("knowledgeItem") or {}
         manual.append({
+            "issue_id": item["issueId"],
             "original_questions": [row["question"] for row in group["sourceRows"]],
             "standard_question": group["standardQuestion"],
             "uncertain_reason": item["uncertainReason"],
