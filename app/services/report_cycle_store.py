@@ -20,8 +20,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CYCLE_STORE_ROOT = PROJECT_ROOT / "data" / "report_cycles"
 CLEANED_DATA_FILENAME = "cleaned-data.json"
 METADATA_FILENAME = "metadata.json"
+HOT_INTENT_DATA_FILENAME = "hot-intent.json"
+HOT_INTENT_METADATA_FILENAME = "hot-intent-metadata.json"
 CLEANED_DATA_SCHEMA_VERSION = "1.0.0"
 METADATA_SCHEMA_VERSION = "1.0.0"
+HOT_INTENT_SCHEMA_VERSION = "1.0.0"
 _STATUS_DRAFT = "draft"
 _STATUS_CONFIRMED = "confirmed"
 
@@ -49,6 +52,16 @@ class ReportCycleIntegrityError(ReportCycleStoreError):
 @dataclass(frozen=True)
 class ReportCycleRecord:
     cleaned_data: Mapping[str, Any]
+    metadata: Mapping[str, Any]
+
+    @property
+    def status(self) -> str:
+        return str(self.metadata["status"])
+
+
+@dataclass(frozen=True)
+class ReportCycleArtifactRecord:
+    data: Mapping[str, Any]
     metadata: Mapping[str, Any]
 
     @property
@@ -115,6 +128,40 @@ def _validate_cleaned_data(data: Mapping[str, Any]) -> tuple[str, date, date]:
     rolling = data.get("rollingState")
     if not isinstance(rolling, Mapping) or not isinstance(rolling.get("callRecords"), list):
         raise ReportCycleIntegrityError("cleaned-data缺少通话明细滚动状态。")
+    return client, start, end
+
+
+def _validate_hot_intent_data(data: Mapping[str, Any]) -> tuple[str, date, date]:
+    if data.get("schemaVersion") != HOT_INTENT_SCHEMA_VERSION:
+        raise ReportCycleIntegrityError("hot-intent数据版本不受支持。")
+    client = _normalize_client(data.get("client"))
+    period = data.get("reportPeriod")
+    if not isinstance(period, Mapping):
+        raise ReportCycleIntegrityError("hot-intent缺少报告周期。")
+    start = _parse_date(period.get("startDate"), label="热门意图周期开始日期")
+    end = _parse_date(period.get("endDate"), label="热门意图周期结束日期")
+    hot_intents = data.get("hotIntents")
+    if not isinstance(hot_intents, Mapping):
+        raise ReportCycleIntegrityError("hot-intent缺少分析结果。")
+    items = hot_intents.get("allIntents")
+    if not isinstance(items, list):
+        raise ReportCycleIntegrityError("hot-intent缺少完整意图列表。")
+    expected_ranks = list(range(1, len(items) + 1))
+    if [item.get("rank") for item in items if isinstance(item, Mapping)] != expected_ranks:
+        raise ReportCycleIntegrityError("hot-intent完整意图列表排名必须从1开始连续排列。")
+    if hot_intents.get("totalValidIntentCount") != len(items):
+        raise ReportCycleIntegrityError("hot-intent有效意图数与完整列表不一致。")
+    try:
+        total_hits = sum(item["hitCount"] for item in items)
+    except (KeyError, TypeError) as exc:
+        raise ReportCycleIntegrityError("hot-intent完整意图列表缺少有效命中次数。") from exc
+    if hot_intents.get("totalHitCount") != total_hits:
+        raise ReportCycleIntegrityError("hot-intent总命中次数与完整列表不一致。")
+    if hot_intents.get("top20") != items[:20] or hot_intents.get("top3") != items[:3]:
+        raise ReportCycleIntegrityError("hot-intent的Top20或Top3与完整意图列表不一致。")
+    long_tail = hot_intents.get("longTail")
+    if not isinstance(long_tail, Mapping) or long_tail.get("items") != items[20:]:
+        raise ReportCycleIntegrityError("hot-intent长尾与完整意图列表不一致。")
     return client, start, end
 
 
@@ -256,6 +303,132 @@ class ReportCycleStore:
             self._atomic_write(metadata_path, _canonical_json_bytes(metadata))
         return ReportCycleRecord(cleaned_data=record.cleaned_data, metadata=metadata)
 
+    def save_hot_intent_draft(
+        self,
+        client: str,
+        start_date: date,
+        end_date: date,
+        data: Mapping[str, Any],
+        *,
+        source_files: Sequence[Mapping[str, Any]] = (),
+    ) -> ReportCycleArtifactRecord:
+        """Save hot-intent results inside an existing report cycle as a draft."""
+
+        cycle = self.load_cycle(client, start_date, end_date, require_confirmed=False)
+        payload = deepcopy(dict(data))
+        stored_client, stored_start, stored_end = _validate_hot_intent_data(payload)
+        if (stored_client, stored_start, stored_end) != (
+            _normalize_client(client),
+            start_date,
+            end_date,
+        ):
+            raise ReportCycleIntegrityError("热门意图结果与目标客户或报告周期不一致。")
+        cycle_period = cycle.cleaned_data["reportPeriod"]
+        if (
+            cycle.cleaned_data["client"] != stored_client
+            or cycle_period["startDate"] != stored_start.isoformat()
+            or cycle_period["endDate"] != stored_end.isoformat()
+        ):
+            raise ReportCycleIntegrityError("热门意图结果不能写入错误的报告周期。")
+
+        directory = self.cycle_directory(client, start_date, end_date)
+        data_path = directory / HOT_INTENT_DATA_FILENAME
+        metadata_path = directory / HOT_INTENT_METADATA_FILENAME
+        now = _utc_now()
+        created_at = now
+        if metadata_path.is_file():
+            try:
+                old_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                created_at = str(old_metadata.get("createdAt") or now)
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                created_at = now
+        data_bytes = _canonical_json_bytes(payload)
+        metadata = {
+            "schemaVersion": METADATA_SCHEMA_VERSION,
+            "client": stored_client,
+            "reportPeriod": {
+                "startDate": stored_start.isoformat(),
+                "endDate": stored_end.isoformat(),
+            },
+            "module": "hotIntent",
+            "status": _STATUS_DRAFT,
+            "createdAt": created_at,
+            "updatedAt": now,
+            "confirmedAt": None,
+            "sourceFiles": [dict(item) for item in source_files],
+            "dataSha256": _sha256_bytes(data_bytes),
+        }
+        with self._lock:
+            self._atomic_write(data_path, data_bytes)
+            self._atomic_write(metadata_path, _canonical_json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=payload, metadata=metadata)
+
+    def load_hot_intent(
+        self,
+        client: str,
+        start_date: date,
+        end_date: date,
+        *,
+        require_confirmed: bool = True,
+    ) -> ReportCycleArtifactRecord:
+        self.load_cycle(client, start_date, end_date, require_confirmed=False)
+        directory = self.cycle_directory(client, start_date, end_date)
+        data_path = directory / HOT_INTENT_DATA_FILENAME
+        metadata_path = directory / HOT_INTENT_METADATA_FILENAME
+        if not data_path.is_file() or not metadata_path.is_file():
+            raise ReportCycleNotFoundError(
+                f"未找到{client} {start_date.isoformat()}至{end_date.isoformat()}的热门意图结果。"
+            )
+        try:
+            data_bytes = data_path.read_bytes()
+            data = json.loads(data_bytes.decode("utf-8"))
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ReportCycleIntegrityError("热门意图周期数据损坏或无法读取。") from exc
+        stored_client, stored_start, stored_end = _validate_hot_intent_data(data)
+        if (stored_client, stored_start, stored_end) != (
+            _normalize_client(client), start_date, end_date
+        ):
+            raise ReportCycleIntegrityError("热门意图目录与数据中的客户或日期不一致。")
+        if metadata.get("dataSha256") != _sha256_bytes(data_bytes):
+            raise ReportCycleIntegrityError("热门意图数据与metadata校验值不一致。")
+        if metadata.get("status") not in {_STATUS_DRAFT, _STATUS_CONFIRMED}:
+            raise ReportCycleIntegrityError("热门意图审核状态无效。")
+        if require_confirmed and metadata["status"] != _STATUS_CONFIRMED:
+            raise ReportCycleNotConfirmedError("该报告周期的热门意图仍为待确认状态。")
+        return ReportCycleArtifactRecord(data=data, metadata=metadata)
+
+    def confirm_hot_intent(
+        self, client: str, start_date: date, end_date: date
+    ) -> ReportCycleArtifactRecord:
+        with self._lock:
+            record = self.load_hot_intent(
+                client, start_date, end_date, require_confirmed=False
+            )
+            if record.status != _STATUS_DRAFT:
+                raise ReportCycleIntegrityError("该报告周期的热门意图不是待确认状态。")
+            metadata = deepcopy(dict(record.metadata))
+            now = _utc_now()
+            metadata["status"] = _STATUS_CONFIRMED
+            metadata["updatedAt"] = now
+            metadata["confirmedAt"] = now
+            path = self.cycle_directory(client, start_date, end_date) / HOT_INTENT_METADATA_FILENAME
+            self._atomic_write(path, _canonical_json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=record.data, metadata=metadata)
+
+    def module_statuses(
+        self, client: str, start_date: date, end_date: date
+    ) -> dict[str, str]:
+        cycle = self.load_cycle(client, start_date, end_date, require_confirmed=False)
+        try:
+            hot_intent = self.load_hot_intent(
+                client, start_date, end_date, require_confirmed=False
+            )
+            hot_intent_status = hot_intent.status
+        except ReportCycleNotFoundError:
+            hot_intent_status = "missing"
+        return {"cleanedData": cycle.status, "hotIntent": hot_intent_status}
+
     def find_previous_confirmed(self, client: str, current_start: date) -> ReportCycleRecord:
         expected_end = current_start - timedelta(days=1)
         client_root = self.root / _client_directory_name(_normalize_client(client))
@@ -287,11 +460,15 @@ __all__ = [
     "CLEANED_DATA_FILENAME",
     "CLEANED_DATA_SCHEMA_VERSION",
     "DEFAULT_CYCLE_STORE_ROOT",
+    "HOT_INTENT_DATA_FILENAME",
+    "HOT_INTENT_METADATA_FILENAME",
+    "HOT_INTENT_SCHEMA_VERSION",
     "METADATA_FILENAME",
     "PreviousCycleNotFoundError",
     "ReportCycleIntegrityError",
     "ReportCycleNotConfirmedError",
     "ReportCycleNotFoundError",
+    "ReportCycleArtifactRecord",
     "ReportCycleRecord",
     "ReportCycleStore",
     "ReportCycleStoreError",
