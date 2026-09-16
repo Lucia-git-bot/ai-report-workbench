@@ -122,6 +122,26 @@ class ReportHtmlGeneratorUnitTests(unittest.TestCase):
                 "原文</script><b>仍是文本</b>",
             )
 
+    def test_seventeen_new_knowledge_rows_reach_existing_html_highlight_logic(self) -> None:
+        source = copy.deepcopy(self.source)
+        for index, item in enumerate(source["knowledgeBase"]["items"]):
+            item["isNew"] = index < 17
+        source["knowledgeBase"]["newEntryCount"] = 17
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            report_data = root / "report-data.json"
+            output = root / "output.html"
+            report_data.write_text(
+                json.dumps(source, ensure_ascii=False), encoding="utf-8"
+            )
+            result = generate_report_html(report_data, FIXED_TEMPLATE, output)
+            html = output.read_text(encoding="utf-8")
+
+        rows = result.template_view_data["knowledgeBase"]["rows"]
+        self.assertEqual(sum(bool(row["isNew"]) for row in rows), 17)
+        self.assertIn("kb.rows.filter(row => row.isNew).length", html)
+        self.assertIn("row.isNew ? ' class=\"kb-new-row\"'", html)
+
     def test_conflicting_intent_total_stops_generation(self) -> None:
         invalid = copy.deepcopy(self.source)
         invalid["hotIntents"]["totalHitCount"] += 1

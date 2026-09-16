@@ -100,6 +100,20 @@ class HotIntentCycleApiTests(unittest.TestCase):
             [("2026-08-24", "confirmed"), ("2026-08-17", "confirmed")],
         )
 
+    def test_newly_confirmed_cleaned_cycle_is_immediately_listed(self) -> None:
+        start, end = date(2026, 8, 31), date(2026, 9, 6)
+        self._create_cycle(start, end, confirmed=False)
+        _, _, draft_body = request("GET", "/api/v1/hot-intent/report-cycles")
+        self.assertNotIn(start.isoformat(), [item["start_date"] for item in json.loads(draft_body)["cycles"]])
+
+        self.store.confirm(CLIENT, start, end)
+        status_code, _, confirmed_body = request("GET", "/api/v1/hot-intent/report-cycles")
+        cycles = json.loads(confirmed_body)["cycles"]
+        self.assertEqual(status_code, 200)
+        self.assertEqual(cycles[0]["start_date"], start.isoformat())
+        self.assertEqual(cycles[0]["end_date"], end.isoformat())
+        self.assertEqual(cycles[0]["cleaned_data_status"], "confirmed")
+
     def test_bound_analysis_saves_complete_result_as_draft(self) -> None:
         start, end = date(2026, 8, 17), date(2026, 8, 23)
         status_code, _, body = self._analyze(start, end)

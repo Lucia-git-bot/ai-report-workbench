@@ -1,4 +1,4 @@
-"""公司大模型 Chat Completions API 最小连通性测试。
+"""LiteLLM Responses API 最小连通性测试。
 
 本脚本与现有业务 Provider 完全独立，只从环境变量读取配置，不读取或处理业务数据。
 """
@@ -18,20 +18,20 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 
-ENV_BASE_URL = "COMPANY_AI_BASE_URL"
-ENV_API_KEY = "COMPANY_AI_API_KEY"
-ENV_USERNAME = "COMPANY_AI_USERNAME"
-ENV_MODEL = "COMPANY_AI_MODEL"
+ENV_API_KEY = "LITELLM_API_KEY"
+ENV_BASE_URL = "LITELLM_BASE_URL"
+ENV_USERNAME = "LITELLM_USERNAME"
+ENV_MODEL = "LITELLM_MODEL"
+ENV_REASONING_EFFORT = "LITELLM_REASONING_EFFORT"
 
-PROMPT = "只回复 CONNECTED"
+DEFAULT_BASE_URL = "https://litellm-ai.cemsmart.com/v1"
+DEFAULT_USERNAME = "lushuqin"
+DEFAULT_MODEL = "gpt-5.6-sol"
+DEFAULT_REASONING_EFFORT = "medium"
+PROMPT = "请只回复：OK"
 TIMEOUT_SECONDS = 30
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ERROR_CHARS = 2_000
-SUPPORTED_TEST_MODELS = (
-    "gpt-5.6-sol",
-    "gpt-5.6-luna",
-    "gpt-5.6-terra",
-)
 REQUEST_HEADER_NAMES = (
     "Authorization",
     "UserName",
@@ -78,10 +78,12 @@ class AIConnectionSettings:
     api_key: str
     username: str
     model: str
+    reasoning_effort: str
 
     @property
-    def chat_completions_url(self) -> str:
-        return f"{self.base_url.rstrip('/')}/chat/completions"
+    def responses_url(self) -> str:
+        normalized = self.base_url.rstrip("/")
+        return normalized if normalized.endswith("/responses") else f"{normalized}/responses"
 
 
 def _required_value(environ: Mapping[str, str], name: str) -> str:
@@ -98,10 +100,14 @@ def load_settings(
 ) -> AIConnectionSettings:
     source = os.environ if environ is None else environ
     settings = AIConnectionSettings(
-        base_url=_required_value(source, ENV_BASE_URL),
+        base_url=source.get(ENV_BASE_URL, "").strip() or DEFAULT_BASE_URL,
         api_key=_required_value(source, ENV_API_KEY),
-        username=_required_value(source, ENV_USERNAME),
-        model=model_override or _required_value(source, ENV_MODEL),
+        username=source.get(ENV_USERNAME, "").strip() or DEFAULT_USERNAME,
+        model=model_override or source.get(ENV_MODEL, "").strip() or DEFAULT_MODEL,
+        reasoning_effort=(
+            source.get(ENV_REASONING_EFFORT, "").strip()
+            or DEFAULT_REASONING_EFFORT
+        ),
     )
     parsed = urlsplit(settings.base_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -166,28 +172,25 @@ def _extract_output_text(payload: object) -> str:
     if not isinstance(payload, dict):
         return ""
 
-    choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return ""
-    first_choice = choices[0]
-    if not isinstance(first_choice, dict):
-        return ""
-    message = first_choice.get("message")
-    if not isinstance(message, dict):
-        return ""
-    content = message.get("content")
-    if isinstance(content, str):
-        return content.strip()
-    if not isinstance(content, list):
-        return ""
-
+    output_text = payload.get("output_text")
+    if isinstance(output_text, str) and output_text.strip():
+        return output_text.strip()
     fragments: list[str] = []
-    for part in content:
-        if not isinstance(part, dict):
+    output = payload.get("output")
+    if not isinstance(output, list):
+        return ""
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "message":
             continue
-        text = part.get("text")
-        if isinstance(text, str) and text.strip():
-            fragments.append(text.strip())
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "output_text":
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and text.strip():
+                fragments.append(text.strip())
     return "\n".join(fragments).strip()
 
 
@@ -209,12 +212,13 @@ def _create_system_ssl_context() -> ssl.SSLContext:
 def _request_payload(settings: AIConnectionSettings) -> dict[str, object]:
     return {
         "model": settings.model,
-        "messages": [
+        "input": [
             {
                 "role": "user",
                 "content": PROMPT,
             }
         ],
+        "reasoning": {"effort": settings.reasoning_effort},
     }
 
 
@@ -235,9 +239,12 @@ def _request_headers(settings: AIConnectionSettings) -> dict[str, str]:
 
 
 def _print_request_diagnostics(settings: AIConnectionSettings) -> None:
-    print(f"请求URL：{settings.chat_completions_url}")
+    print("阶段：provider-smoke")
+    print(f"请求URL：{settings.responses_url}")
     print("HTTP方法：POST")
+    print("Wire API：responses")
     print(f"模型名：{settings.model}")
+    print(f"推理强度：{settings.reasoning_effort}")
     print(f"Header名称：{', '.join(REQUEST_HEADER_NAMES)}")
     print(
         "Body结构："
@@ -245,9 +252,9 @@ def _print_request_diagnostics(settings: AIConnectionSettings) -> None:
     )
 
 
-def call_chat_completions_api(settings: AIConnectionSettings) -> tuple[int, str]:
+def call_responses_api(settings: AIConnectionSettings) -> tuple[int, str]:
     ssl_context = _create_system_ssl_context()
-    parsed_endpoint = urlsplit(settings.chat_completions_url)
+    parsed_endpoint = urlsplit(settings.responses_url)
     request_path = parsed_endpoint.path or "/"
     if parsed_endpoint.query:
         request_path = f"{request_path}?{parsed_endpoint.query}"
@@ -316,35 +323,27 @@ def call_chat_completions_api(settings: AIConnectionSettings) -> tuple[int, str]
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="公司大模型Chat Completions API最小连通性测试"
-    )
-    parser.add_argument(
-        "--all-models",
-        action="store_true",
-        help="依次测试gpt-5.6-sol、gpt-5.6-luna和gpt-5.6-terra",
+        description="LiteLLM Responses API最小连通性测试"
     )
     return parser
 
 
 def main() -> int:
-    args = build_parser().parse_args()
-    models = SUPPORTED_TEST_MODELS if args.all_models else None
+    build_parser().parse_args()
     try:
-        settings = load_settings(
-            model_override=models[0] if models else None,
-        )
+        settings = load_settings()
     except ConnectionTestError as exc:
         print(f"API连接失败：{exc}", file=sys.stderr)
         return 1
 
-    test_models = models or (settings.model,)
+    test_models = (settings.model,)
     results: list[tuple[str, int | None, bool]] = []
     for index, model in enumerate(test_models, start=1):
         current = replace(settings, model=model)
         print(f"\n=== 测试 {index}/{len(test_models)}：{model} ===")
         _print_request_diagnostics(current)
         try:
-            status_code, output_text = call_chat_completions_api(current)
+            status_code, output_text = call_responses_api(current)
         except HTTPConnectionTestError as exc:
             print(f"HTTP状态码：{exc.status_code}")
             if exc.trace_headers:
@@ -374,14 +373,6 @@ def main() -> int:
         )
         print(f"{model}: {outcome}")
 
-    if len(results) == len(SUPPORTED_TEST_MODELS) and all(
-        status_code == 502 for _, status_code, _ in results
-    ):
-        print(
-            "初步判断：三个模型均返回502，不能归因于单一模型；"
-            "需结合公司网关的成功请求规范和追踪ID进一步区分"
-            "上游路由异常或网关专有Header/参数要求。"
-        )
     return 0 if all(succeeded for _, _, succeeded in results) else 1
 
 

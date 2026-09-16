@@ -236,6 +236,18 @@ def confirm_unknown_issue(
     return (store or ReportCycleStore()).confirm_unknown_issue(client, start_date, end_date)
 
 
+def reopen_unknown_issue_for_edit(
+    client: str,
+    start_date: date,
+    end_date: date,
+    *,
+    store: ReportCycleStore | None = None,
+) -> ReportCycleArtifactRecord:
+    return (store or ReportCycleStore()).reopen_unknown_issue_for_edit(
+        client, start_date, end_date
+    )
+
+
 def load_unknown_issue(
     client: str,
     start_date: date,
@@ -253,6 +265,7 @@ __all__ = [
     "UnknownIssueCycleBindingError",
     "confirm_unknown_issue",
     "load_unknown_issue",
+    "reopen_unknown_issue_for_edit",
     "save_unknown_issue_draft",
     "update_final_new_questions",
 ]

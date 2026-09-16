@@ -21,12 +21,13 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import from_excel, to_excel
-from openpyxl.utils.exceptions import InvalidFileException
+
+from app.services.excel_compat import ExcelCompatibilityError, load_excel_workbook
 
 
 DATA_SUMMARY_SHEET = "数据汇总"
@@ -188,11 +189,9 @@ def _text(value: object) -> str:
 
 def _open_workbook(source: object, *, label: str, read_only: bool = True):
     try:
-        return load_workbook(source, read_only=read_only, data_only=True)
-    except (InvalidFileException, OSError, ValueError, KeyError) as exc:
-        raise WorkbookReadError(f"{label}无法读取，请确认文件为有效的.xlsx文件。") from exc
-    except Exception as exc:
-        raise WorkbookReadError(f"{label}无法读取，文件可能已损坏或格式不受支持。") from exc
+        return load_excel_workbook(source, read_only=read_only, data_only=True)
+    except ExcelCompatibilityError as exc:
+        raise WorkbookReadError(f"{label}：{exc}") from exc
 
 
 def _required_sheet(workbook, name: str, *, label: str):

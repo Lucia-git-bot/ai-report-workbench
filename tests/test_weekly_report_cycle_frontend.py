@@ -51,7 +51,7 @@ class WeeklyReportCycleFrontendTests(unittest.TestCase):
         self.assertIn("请先完成并确认本周期的${label}", SCRIPT)
         self.assertIn('data-report-go="data-cleaning"', PAGE)
         self.assertIn('data-report-go="hot-intent"', PAGE)
-        self.assertIn('data-report-go="unknown-question"', PAGE)
+        self.assertIn('data-report-go="unknown-issue"', PAGE)
 
     def test_cycle_generation_only_posts_binding_fields(self) -> None:
         source = self._cycle_generation_source()

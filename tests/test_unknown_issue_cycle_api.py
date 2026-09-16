@@ -90,6 +90,11 @@ class UnknownIssueCycleApiTests(unittest.TestCase):
             "client": CLIENT, "start_date": START.isoformat(), "end_date": END.isoformat(),
         })
 
+    def _edit_confirmed(self):
+        return self._post_json("/api/v1/unknown-issue/edit-confirmed", {
+            "client": CLIENT, "start_date": START.isoformat(), "end_date": END.isoformat(),
+        })
+
     def test_cycle_list_only_contains_confirmed_base_cycles_with_module_states(self) -> None:
         self._create_cycle(date(2026, 8, 24), date(2026, 8, 30), confirmed=False)
         status_code, _, body = request("GET", "/api/v1/unknown-issue/report-cycles")
@@ -131,6 +136,37 @@ class UnknownIssueCycleApiTests(unittest.TestCase):
         self.assertEqual(get_status, 200)
         self.assertEqual(json.loads(get_body)["status"], "confirmed")
 
+    def test_edit_confirmed_endpoint_returns_draft_and_keeps_final_questions(self) -> None:
+        self._analyze()
+        self._review(question="首次确认文本")
+        self._confirm()
+        status_code, _, body = self._edit_confirmed()
+        payload = json.loads(body)
+        self.assertEqual(status_code, 200)
+        self.assertEqual(payload["status"], "draft")
+        self.assertIsNone(payload["cycle_binding"]["confirmed_at"])
+        self.assertEqual(payload["final_new_questions"][0]["questionText"], "首次确认文本")
+
+    def test_edited_question_requires_and_survives_reconfirmation(self) -> None:
+        self._analyze()
+        self._review(question="如何办理转院？")
+        self._confirm()
+        self._edit_confirmed()
+        review_status, _, _ = self._review(question="转院怎么办理？")
+        self.assertEqual(review_status, 200)
+        confirm_status, _, confirm_body = self._confirm()
+        confirmed = json.loads(confirm_body)
+        self.assertEqual(confirm_status, 200)
+        self.assertEqual(confirmed["status"], "confirmed")
+        self.assertEqual(confirmed["final_new_questions"][0]["questionText"], "转院怎么办理？")
+        self.assertIsNotNone(confirmed["cycle_binding"]["confirmed_at"])
+
+    def test_draft_result_cannot_enter_confirmed_edit_mode(self) -> None:
+        self._analyze()
+        status_code, _, body = self._edit_confirmed()
+        self.assertEqual(status_code, 409)
+        self.assertIn("只有已确认", json.loads(body)["detail"]["message"])
+
     def test_rejecting_all_candidates_can_confirm_with_empty_final_list(self) -> None:
         self._analyze()
         self.assertEqual(self._review(retained=False)[0], 200)
@@ -139,6 +175,46 @@ class UnknownIssueCycleApiTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertEqual(payload["final_new_questions"], [])
         self.assertEqual(payload["cycle_binding"]["final_new_question_count"], 0)
+
+    def test_manual_match_and_custom_question_can_join_candidate_and_confirm(self) -> None:
+        status_code, _, body = self._analyze()
+        self.assertEqual(status_code, 200)
+        analysis = json.loads(body)
+        manual = analysis["manual_review"][0]
+        decisions = [
+            {"issueId": "issue-3", "sourceType": "ai_candidate", "sourceId": "issue-3",
+             "questionText": "系统候选", "retained": True},
+            {"issueId": manual["issue_id"], "sourceType": "manual_confirm", "sourceId": manual["issue_id"],
+             "questionText": "编辑后的部分匹配问题", "retained": True},
+            {"issueId": "manual-add-api", "sourceType": "manual_add", "sourceId": "manual-add-api",
+             "questionText": "接口自定义问题", "retained": True},
+        ]
+        review_status, _, review_body = self._post_json(
+            "/api/v1/unknown-issue/review-final-questions",
+            {"client": CLIENT, "start_date": START.isoformat(), "end_date": END.isoformat(),
+             "decisions": decisions},
+        )
+        self.assertEqual(review_status, 200, review_body.decode("utf-8"))
+        reviewed = json.loads(review_body)["final_new_questions"]
+        self.assertEqual([item["sourceType"] for item in reviewed], [
+            "ai_candidate", "manual_confirm", "manual_add",
+        ])
+        self.assertEqual(self._confirm()[0], 200)
+
+    def test_api_rejects_duplicate_final_question_text(self) -> None:
+        _, _, body = self._analyze()
+        manual = json.loads(body)["manual_review"][0]
+        status_code, _, error_body = self._post_json(
+            "/api/v1/unknown-issue/review-final-questions",
+            {"client": CLIENT, "start_date": START.isoformat(), "end_date": END.isoformat(),
+             "decisions": [
+                 {"issueId": "issue-3", "questionText": "重复问题", "retained": True},
+                 {"issueId": manual["issue_id"], "sourceType": "manual_confirm",
+                  "sourceId": manual["issue_id"], "questionText": "重复问题", "retained": True},
+             ]},
+        )
+        self.assertEqual(status_code, 409)
+        self.assertIn("完全相同", json.loads(error_body)["detail"]["message"])
 
     def test_reanalysis_clears_old_review_and_confirmation(self) -> None:
         self._analyze()

@@ -638,6 +638,14 @@ class ReportCycleStore:
             manual_items = {
                 item["issueId"]: item for item in analysis["manualReview"]
             }
+            existing_reviews = {
+                (
+                    str(item.get("sourceType") or "ai_candidate"),
+                    str(item.get("sourceId") or item.get("issueId") or ""),
+                ): item
+                for item in (analysis.get("candidateReviews") or [])
+                if isinstance(item, Mapping)
+            }
             submitted_candidates: dict[str, Mapping[str, Any]] = {}
             submitted_extras: list[Mapping[str, Any]] = []
             submitted_keys: set[tuple[str, str]] = set()
@@ -681,15 +689,21 @@ class ReportCycleStore:
                     if normalized in retained_texts:
                         raise ReportCycleIntegrityError("本期新增问题存在完全相同的重复文本。")
                     retained_texts.add(normalized)
-                normalized_item = {
-                    "issueId": source_id,
-                    "sourceType": source_type,
-                    "sourceId": source_id,
-                    "questionText": question,
-                    "retained": retained,
-                    "category": category,
-                    "sourceStandardQuestion": default_question or question,
-                }
+                existing_item = existing_reviews.get(key)
+                if existing_item is not None:
+                    normalized_item = deepcopy(dict(existing_item))
+                    normalized_item["questionText"] = question
+                    normalized_item["retained"] = retained
+                else:
+                    normalized_item = {
+                        "issueId": source_id,
+                        "sourceType": source_type,
+                        "sourceId": source_id,
+                        "questionText": question,
+                        "retained": retained,
+                        "category": category,
+                        "sourceStandardQuestion": default_question or question,
+                    }
                 if source_type == "ai_candidate":
                     submitted_candidates[source_id] = normalized_item
                 else:
@@ -718,6 +732,26 @@ class ReportCycleStore:
                 _canonical_json_bytes(metadata),
             )
         return ReportCycleArtifactRecord(data=data, metadata=metadata)
+
+    def reopen_unknown_issue_for_edit(
+        self, client: str, start_date: date, end_date: date
+    ) -> ReportCycleArtifactRecord:
+        """Return a confirmed review to draft without changing its saved analysis or decisions."""
+
+        with self._lock:
+            self.load_cycle(client, start_date, end_date, require_confirmed=True)
+            record = self.load_unknown_issue(
+                client, start_date, end_date, require_confirmed=False
+            )
+            if record.status != _STATUS_CONFIRMED:
+                raise ReportCycleIntegrityError("只有已确认的未知问题结果可以进入编辑状态。")
+            metadata = deepcopy(dict(record.metadata))
+            metadata["status"] = _STATUS_DRAFT
+            metadata["updatedAt"] = _utc_now()
+            metadata["confirmedAt"] = None
+            path = self.cycle_directory(client, start_date, end_date) / UNKNOWN_ISSUE_METADATA_FILENAME
+            self._atomic_write(path, _canonical_json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=record.data, metadata=metadata)
 
     def confirm_unknown_issue(
         self, client: str, start_date: date, end_date: date

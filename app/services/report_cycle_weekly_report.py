@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from app.services.report_cycle_store import (
+    PreviousCycleNotFoundError,
     ReportCycleNotConfirmedError,
     ReportCycleNotFoundError,
     ReportCycleStore,
@@ -68,6 +69,46 @@ def _report_intent_item(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _satisfaction_rate(positive: object, responses: object) -> float | None:
+    if positive is None or responses is None:
+        return None
+    denominator = int(responses)
+    return None if denominator == 0 else int(positive) / denominator
+
+
+def _satisfaction_for_report(
+    business: Mapping[str, Any],
+    *,
+    store: ReportCycleStore,
+    client: str,
+    start_date: date,
+) -> dict[str, Any]:
+    """Return persisted satisfaction comparison, backfilling old cycles read-only."""
+
+    satisfaction = deepcopy(dict(business["satisfaction"]))
+    if "previousResponseCount" in satisfaction and "previousPositiveCount" in satisfaction:
+        return satisfaction
+    try:
+        previous = store.find_previous_confirmed(client, start_date)
+    except PreviousCycleNotFoundError:
+        return satisfaction
+    previous_satisfaction = previous.cleaned_data["businessData"].get("satisfaction")
+    if not isinstance(previous_satisfaction, Mapping):
+        return satisfaction
+    previous_responses = previous_satisfaction.get("responseCount")
+    previous_positive = previous_satisfaction.get("positiveCount")
+    satisfaction.setdefault(
+        "positiveRate",
+        _satisfaction_rate(satisfaction.get("positiveCount"), satisfaction.get("responseCount")),
+    )
+    satisfaction["previousResponseCount"] = previous_responses
+    satisfaction["previousPositiveCount"] = previous_positive
+    satisfaction["previousPositiveRate"] = _satisfaction_rate(
+        previous_positive, previous_responses
+    )
+    return satisfaction
+
+
 def build_report_data_from_cycle(
     client: str,
     start_date: date,
@@ -109,7 +150,12 @@ def build_report_data_from_cycle(
         },
         "callOverview": deepcopy(business["callOverview"]),
         "answerWithin20Seconds": deepcopy(business["answerWithin20Seconds"]),
-        "satisfaction": deepcopy(business["satisfaction"]),
+        "satisfaction": _satisfaction_for_report(
+            business,
+            store=cycle_store,
+            client=client,
+            start_date=start_date,
+        ),
         "aiAutoResolution": deepcopy(business["aiAutoResolution"]),
         "hotIntents": {
             "totalValidIntentCount": stored_hot["totalValidIntentCount"],

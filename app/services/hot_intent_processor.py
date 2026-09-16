@@ -12,12 +12,13 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 from openpyxl.cell.cell import Cell
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.worksheet import Worksheet
+
+from app.services.excel_compat import ExcelCompatibilityError, load_excel_workbook
 
 
 SHEET_NAME = "问题"
@@ -137,15 +138,9 @@ def _parse_hit_count(value: object, *, file_label: str, excel_row: int) -> Decim
 def _open_workbook(path: str | Path):
     file_path = Path(path)
     try:
-        return load_workbook(file_path, read_only=True, data_only=True)
-    except (InvalidFileException, OSError, ValueError, KeyError) as exc:
-        raise WorkbookReadError(
-            f"无法读取Excel文件“{file_path.name}”，请确认文件存在、未损坏且为有效的.xlsx文件。"
-        ) from exc
-    except Exception as exc:  # openpyxl may surface malformed ZIP/XML errors.
-        raise WorkbookReadError(
-            f"无法读取Excel文件“{file_path.name}”，请确认文件存在、未损坏且为有效的.xlsx文件。"
-        ) from exc
+        return load_excel_workbook(file_path, read_only=True, data_only=True)
+    except ExcelCompatibilityError as exc:
+        raise WorkbookReadError(str(exc)) from exc
 
 
 def read_problem_rows(path: str | Path, *, period_label: str) -> list[SourceIntentRow]:

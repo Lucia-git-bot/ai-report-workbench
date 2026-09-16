@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from app.config.clients import canonical_customer_id
 from app.services.hot_intent import get_requirements
 from app.services.hot_intent_processor import (
     HotIntentAnalysis,
@@ -22,6 +23,21 @@ from app.services.hot_intent_processor import (
     WorkbookExportError,
     process_and_export,
 )
+from app.services.excel_exporter import WorkbookExportError as ScenicWorkbookExportError
+from app.services.excel_compat import (
+    UNSUPPORTED_EXCEL_MESSAGE,
+    excel_suffix,
+    is_supported_excel,
+)
+from app.services.hot_intent_engine_adapter import (
+    SUPPORTED_ROUTES,
+    UnsupportedIntentRouteError,
+    analyze_and_export as analyze_scenic_and_export,
+    to_workbench_response,
+)
+from app.services.intent_engine import IntentAnalysisError
+from app.services.monthly_report_cycle_hot_intent import save_monthly_hot_intent_draft
+from app.services.monthly_report_cycle_store import MonthlyReportCycleStore
 from app.services.report_cycle_hot_intent import (
     confirm_hot_intent,
     load_hot_intent,
@@ -49,6 +65,8 @@ _TEMP_DIRECTORY = tempfile.TemporaryDirectory(prefix="ai-report-hot-intent-")
 _TEMP_ROOT = Path(_TEMP_DIRECTORY.name)
 _RESULT_FILES: dict[str, Path] = {}
 cycle_store = ReportCycleStore()
+monthly_cycle_store = MonthlyReportCycleStore()
+MONTHLY_CYCLE_ROUTES = frozenset({("kongtong", "monthly")})
 
 
 class UploadRequestError(Exception):
@@ -56,9 +74,12 @@ class UploadRequestError(Exception):
 
 
 class ConfirmHotIntentRequest(BaseModel):
-    client: str
-    start_date: date
-    end_date: date
+    client: str | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    customer_id: str | None = None
+    report_type: str | None = None
+    period_key: str | None = None
 
 
 def _remove_result(analysis_id: str, output_path: Path) -> None:
@@ -112,8 +133,8 @@ def _format_report_period(start: date, end: date) -> str:
 def _validate_upload(upload: UploadFile | None, label: str) -> UploadFile:
     if upload is None or not upload.filename:
         raise UploadRequestError(f"请上传{label}Excel。")
-    if Path(upload.filename).suffix.lower() != ".xlsx":
-        raise UploadRequestError(f"{label}文件格式不正确，当前仅支持 .xlsx 文件。")
+    if not is_supported_excel(upload.filename):
+        raise UploadRequestError(f"{label}文件格式不正确，{UNSUPPORTED_EXCEL_MESSAGE}")
     return upload
 
 
@@ -184,6 +205,17 @@ def _analysis_response(
 
 def _cycle_binding(record: ReportCycleArtifactRecord) -> dict[str, object]:
     period = record.data["reportPeriod"]
+    if record.data.get("reportType") == "monthly":
+        return {
+            "customer_id": record.data["customerId"],
+            "report_type": "monthly",
+            "period_key": period["periodKey"],
+            "start_date": period["startDate"],
+            "end_date": period["endDate"],
+            "display_text": period["displayText"],
+            "status": record.status,
+            "confirmed_at": record.metadata["confirmedAt"],
+        }
     return {
         "client": record.data["client"],
         "start_date": period["startDate"],
@@ -196,6 +228,7 @@ def _cycle_binding(record: ReportCycleArtifactRecord) -> dict[str, object]:
 
 def _stored_result_response(record: ReportCycleArtifactRecord) -> dict[str, object]:
     hot = record.data["hotIntents"]
+    source_rows = hot.get("displayIntents") or hot["top20"]
     rows = [
         {
             "rank": item["rank"],
@@ -203,13 +236,11 @@ def _stored_result_response(record: ReportCycleArtifactRecord) -> dict[str, obje
             "hit_count": item["hitCount"],
             "share": item["share"],
             "share_display": f"{float(item['share']):.2%}",
-            "rank_change": (
-                item["rankChange"].get("displayText")
-                if isinstance(item.get("rankChange"), Mapping)
-                else None
-            ),
+            "rank_change": item["rankChange"].get("displayText")
+            if isinstance(item.get("rankChange"), Mapping)
+            else item.get("rankChange"),
         }
-        for item in hot["top20"]
+        for item in source_rows
     ]
     top = rows[0] if rows else None
     return {
@@ -301,9 +332,54 @@ async def cycle_result(client: str, start_date: date, end_date: date) -> dict[st
         ) from None
 
 
+@router.get("/monthly-cycle/{customer_id}/{period_key}")
+async def monthly_cycle_result(customer_id: str, period_key: str) -> dict[str, object]:
+    canonical_id = canonical_customer_id(customer_id)
+    if (canonical_id, "monthly") not in MONTHLY_CYCLE_ROUTES:
+        raise _request_error("MONTHLY_CYCLE_NOT_ENABLED", "当前客户尚未启用月报周期。")
+    try:
+        record = monthly_cycle_store.load_hot_intent(
+            canonical_id, period_key, require_confirmed=False
+        )
+        return _stored_result_response(record)
+    except ReportCycleNotFoundError:
+        return {
+            "status": "missing",
+            "message": "该月报周期尚未分析热门意图。",
+            "cycle_binding": {
+                "customer_id": canonical_id,
+                "report_type": "monthly",
+                "period_key": period_key,
+                "status": "missing",
+                "confirmed_at": None,
+            },
+        }
+    except ReportCycleIntegrityError as exc:
+        raise _request_error("CYCLE_DATA_INVALID", str(exc), status.HTTP_409_CONFLICT) from None
+    except ReportCycleStoreError:
+        logger.exception("月报热门意图周期结果读取失败")
+        raise _request_error(
+            "CYCLE_READ_FAILED", "月报热门意图周期结果读取失败，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+
+
 @router.post("/confirm")
 async def confirm_cycle_result(request: ConfirmHotIntentRequest) -> dict[str, object]:
     try:
+        normalized_report_type = (request.report_type or "weekly").strip().lower()
+        if normalized_report_type == "monthly":
+            canonical_id = canonical_customer_id(request.customer_id or "")
+            if (canonical_id, normalized_report_type) not in MONTHLY_CYCLE_ROUTES:
+                raise UploadRequestError("当前客户尚未启用月报周期。")
+            if not request.period_key:
+                raise UploadRequestError("请选择报告月份。")
+            record = monthly_cycle_store.confirm_hot_intent(canonical_id, request.period_key)
+            response = _stored_result_response(record)
+            response["message"] = "热门意图结果已确认。"
+            return response
+        if request.client is None or request.start_date is None or request.end_date is None:
+            raise UploadRequestError("请选择报告周期。")
         cycle_store.load_cycle(
             request.client, request.start_date, request.end_date, require_confirmed=True
         )
@@ -316,6 +392,8 @@ async def confirm_cycle_result(request: ConfirmHotIntentRequest) -> dict[str, ob
         response = _stored_result_response(record)
         response["message"] = "热门意图结果已确认。"
         return response
+    except UploadRequestError as exc:
+        raise _request_error("INVALID_INPUT", str(exc)) from None
     except ReportCycleNotConfirmedError:
         raise _request_error(
             "CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。",
@@ -343,73 +421,122 @@ async def analyze(
     start_date: Annotated[str | None, Form(description="本期开始日期，YYYY-MM-DD")] = None,
     end_date: Annotated[str | None, Form(description="本期结束日期，YYYY-MM-DD")] = None,
     client: Annotated[str | None, Form(description="绑定的报告周期客户")] = None,
+    customer_id: Annotated[str | None, Form(description="工作台客户ID")] = None,
+    report_type: Annotated[str | None, Form(description="报告类型")] = None,
+    period_key: Annotated[str | None, Form(description="月报月份，YYYY-MM")] = None,
 ) -> dict[str, object]:
     job_directory: Path | None = None
     completed = False
     try:
         _cleanup_results()
-        current_upload = _validate_upload(current_file, "本期")
-        previous_upload = _validate_upload(previous_file, "上期")
-        parsed_start = _parse_date(start_date, "开始日期")
-        parsed_end = _parse_date(end_date, "结束日期")
-        if parsed_start > parsed_end:
-            raise UploadRequestError("开始日期不能晚于结束日期，请重新选择报告周期。")
-        normalized_client = (client or "").strip() or None
-        if client is not None and normalized_client is None:
-            raise UploadRequestError("报告周期客户不能为空。")
-        if normalized_client is not None:
-            try:
-                cycle_store.load_cycle(
-                    normalized_client, parsed_start, parsed_end, require_confirmed=True
-                )
-            except ReportCycleNotConfirmedError:
-                raise _request_error(
-                    "CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。",
-                    status.HTTP_409_CONFLICT,
-                ) from None
-            except ReportCycleNotFoundError:
-                raise _request_error(
-                    "CYCLE_NOT_FOUND", "未找到指定的报告周期，请重新选择。",
-                    status.HTTP_404_NOT_FOUND,
-                ) from None
+        canonical_id = canonical_customer_id(customer_id or "tongren-hospital")
+        normalized_report_type = (report_type or "weekly").strip().lower()
+        route = (canonical_id, normalized_report_type)
+        is_scenic_monthly = route in SUPPORTED_ROUTES
+        if route != ("tongren-hospital", "weekly") and not is_scenic_monthly:
+            raise UploadRequestError("当前客户与报告类型尚未接入热门意图分析。")
+
+        current_label = "本月" if is_scenic_monthly else "本期"
+        previous_label = "上月" if is_scenic_monthly else "上期"
+        current_upload = _validate_upload(current_file, current_label)
+        previous_upload = _validate_upload(previous_file, previous_label)
+        parsed_start = parsed_end = None
+        normalized_client = None
+        if not is_scenic_monthly:
+            parsed_start = _parse_date(start_date, "开始日期")
+            parsed_end = _parse_date(end_date, "结束日期")
+            if parsed_start > parsed_end:
+                raise UploadRequestError("开始日期不能晚于结束日期，请重新选择报告周期。")
+            normalized_client = (client or "").strip() or None
+            if client is not None and normalized_client is None:
+                raise UploadRequestError("报告周期客户不能为空。")
+            if normalized_client is not None:
+                try:
+                    cycle_store.load_cycle(
+                        normalized_client, parsed_start, parsed_end, require_confirmed=True
+                    )
+                except ReportCycleNotConfirmedError:
+                    raise _request_error(
+                        "CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。",
+                        status.HTTP_409_CONFLICT,
+                    ) from None
+                except ReportCycleNotFoundError:
+                    raise _request_error(
+                        "CYCLE_NOT_FOUND", "未找到指定的报告周期，请重新选择。",
+                        status.HTTP_404_NOT_FOUND,
+                    ) from None
+        elif not (period_key or "").strip():
+            raise UploadRequestError("请选择报告月份。")
 
         analysis_id = uuid4().hex
         job_directory = _TEMP_ROOT / analysis_id
         job_directory.mkdir(parents=True, exist_ok=False)
-        current_path = job_directory / "current.xlsx"
-        previous_path = job_directory / "previous.xlsx"
+        current_path = job_directory / f"current{excel_suffix(current_upload.filename or '')}"
+        previous_path = job_directory / f"previous{excel_suffix(previous_upload.filename or '')}"
         output_path = job_directory / OUTPUT_FILENAME
 
-        await _save_upload(current_upload, current_path, "本期")
-        await _save_upload(previous_upload, previous_path, "上期")
+        await _save_upload(current_upload, current_path, current_label)
+        await _save_upload(previous_upload, previous_path, previous_label)
 
-        report_period = _format_report_period(parsed_start, parsed_end)
-        analysis = await run_in_threadpool(
-            process_and_export,
-            current_path,
-            previous_path,
-            report_period,
-            output_path,
-        )
-
-        cycle_result = None
-        if normalized_client is not None:
-            cycle_result = await run_in_threadpool(
-                save_hot_intent_draft,
-                analysis,
-                client=normalized_client,
-                start_date=parsed_start,
-                end_date=parsed_end,
-                store=cycle_store,
-                current_source=current_path,
-                previous_source=previous_path,
+        if is_scenic_monthly:
+            scenic_result, output_path = await run_in_threadpool(
+                analyze_scenic_and_export,
+                current_path,
+                previous_path,
+                customer_id=canonical_id,
+                report_type=normalized_report_type,
+                period_key=(period_key or "").strip(),
+                output_directory=job_directory,
+                current_filename=current_upload.filename,
             )
+            response = to_workbench_response(scenic_result)
+            response.update({
+                "status": "completed",
+                "message": "分析完成",
+                "analysis_id": analysis_id,
+                "download_url": f"/api/v1/hot-intent/download/{analysis_id}",
+            })
+            if route in MONTHLY_CYCLE_ROUTES:
+                monthly_result = await run_in_threadpool(
+                    save_monthly_hot_intent_draft,
+                    scenic_result,
+                    customer_id=canonical_id,
+                    period_key=(period_key or "").strip(),
+                    store=monthly_cycle_store,
+                    current_source=current_path,
+                    previous_source=previous_path,
+                )
+                response["cycle_binding"] = _cycle_binding(monthly_result)
+        else:
+            assert parsed_start is not None and parsed_end is not None
+            report_period = _format_report_period(parsed_start, parsed_end)
+            analysis = await run_in_threadpool(
+                process_and_export,
+                current_path,
+                previous_path,
+                report_period,
+                output_path,
+            )
+
+            cycle_result = None
+            if normalized_client is not None:
+                cycle_result = await run_in_threadpool(
+                    save_hot_intent_draft,
+                    analysis,
+                    client=normalized_client,
+                    start_date=parsed_start,
+                    end_date=parsed_end,
+                    store=cycle_store,
+                    current_source=current_path,
+                    previous_source=previous_path,
+                )
+            response = _analysis_response(analysis_id, analysis, cycle_result=cycle_result)
 
         current_path.unlink(missing_ok=True)
         previous_path.unlink(missing_ok=True)
         _RESULT_FILES[analysis_id] = output_path
         completed = True
-        return _analysis_response(analysis_id, analysis, cycle_result=cycle_result)
+        return response
     except UploadRequestError as exc:
         raise _request_error("INVALID_INPUT", str(exc)) from None
     except WorkbookExportError:
@@ -419,6 +546,15 @@ async def analyze(
             "结果Excel生成失败，请稍后重试。",
             status.HTTP_500_INTERNAL_SERVER_ERROR,
         ) from None
+    except ScenicWorkbookExportError:
+        logger.exception("景区热门意图结果Excel生成失败")
+        raise _request_error(
+            "EXPORT_FAILED",
+            "结果Excel生成失败，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+    except (IntentAnalysisError, UnsupportedIntentRouteError) as exc:
+        raise _request_error("PROCESSING_FAILED", str(exc)) from None
     except HotIntentProcessingError as exc:
         raise _request_error("PROCESSING_FAILED", str(exc)) from None
     except ReportCycleIntegrityError as exc:
@@ -459,5 +595,5 @@ async def download(analysis_id: str) -> FileResponse:
     return FileResponse(
         output_path,
         media_type=XLSX_MEDIA_TYPE,
-        filename=OUTPUT_FILENAME,
+        filename=output_path.name,
     )

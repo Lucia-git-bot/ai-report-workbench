@@ -22,6 +22,11 @@ from app.services.unknown_issue_processor import (
     UnknownIssueProcessingError,
     analyze_unknown_issues,
 )
+from app.services.excel_compat import (
+    UNSUPPORTED_EXCEL_MESSAGE,
+    excel_suffix,
+    is_supported_excel,
+)
 from app.services.unknown_issue_ai_provider import (
     AIProviderConfigurationError,
     AIProviderNotConfiguredError,
@@ -31,6 +36,7 @@ from app.services.unknown_issue_demo_provider import DemoUnknownIssueAIProvider
 from app.services.report_cycle_unknown_issue import (
     confirm_unknown_issue,
     load_unknown_issue,
+    reopen_unknown_issue_for_edit,
     save_unknown_issue_draft,
     update_final_new_questions,
 )
@@ -122,8 +128,8 @@ def _request_error(code: str, message: str, status_code: int = 400) -> HTTPExcep
 def _validate_upload(upload: UploadFile | None, label: str) -> UploadFile:
     if upload is None or not upload.filename:
         raise UploadRequestError(f"请上传{label}Excel。")
-    if Path(upload.filename).suffix.lower() != ".xlsx":
-        raise UploadRequestError(f"{label}文件格式不正确，当前仅支持 .xlsx 文件。")
+    if not is_supported_excel(upload.filename):
+        raise UploadRequestError(f"{label}文件格式不正确，{UNSUPPORTED_EXCEL_MESSAGE}")
     return upload
 
 
@@ -174,7 +180,7 @@ def get_ai_provider():
 
 def _provider_runtime_label(provider: object, provider_label: str) -> str:
     if isinstance(provider, OpenAIUnknownIssueAIProvider):
-        return f"real company AI provider (model={provider.settings.model})"
+        return f"LiteLLM Responses provider (model={provider.settings.model})"
     if isinstance(provider, DemoUnknownIssueAIProvider) or provider_label.startswith(
         ("demo-", "replay:")
     ):
@@ -458,6 +464,28 @@ async def confirm_cycle_result(request: ConfirmUnknownIssueRequest) -> dict[str,
         raise _request_error("CONFIRM_FAILED", "未知问题结果确认失败，请稍后重试。", 500) from None
 
 
+@router.post("/edit-confirmed")
+async def edit_confirmed_cycle_result(
+    request: ConfirmUnknownIssueRequest,
+) -> dict[str, object]:
+    try:
+        record = reopen_unknown_issue_for_edit(
+            request.client, request.start_date, request.end_date, store=cycle_store
+        )
+        response = _stored_analysis_response(record)
+        response["message"] = "未知问题结果已进入编辑状态，请修改后重新确认。"
+        return response
+    except ReportCycleNotFoundError:
+        raise _request_error("RESULT_NOT_FOUND", "未找到该周期的未知问题结果。", 404) from None
+    except ReportCycleNotConfirmedError:
+        raise _request_error("CLEANED_DATA_NOT_CONFIRMED", "请先完成并确认本周期的数据清洗。", 409) from None
+    except ReportCycleIntegrityError as exc:
+        raise _request_error("EDIT_NOT_ALLOWED", str(exc), 409) from None
+    except ReportCycleStoreError:
+        logger.exception("未知问题结果进入编辑状态失败")
+        raise _request_error("EDIT_FAILED", "未知问题结果暂时无法编辑，请稍后重试。", 500) from None
+
+
 @router.post("/analyze")
 async def analyze(
     unknown_file: Annotated[UploadFile | None, File(description="未知问题 Excel")] = None,
@@ -495,8 +523,8 @@ async def analyze(
         analysis_id = uuid4().hex
         job_directory = _TEMP_ROOT / analysis_id
         job_directory.mkdir(parents=True, exist_ok=False)
-        unknown_path = job_directory / "unknown-issues.xlsx"
-        knowledge_path = job_directory / "knowledge-base.xlsx"
+        unknown_path = job_directory / f"unknown-issues{excel_suffix(unknown_upload.filename or '')}"
+        knowledge_path = job_directory / f"knowledge-base{excel_suffix(knowledge_upload.filename or '')}"
         output_path = job_directory / OUTPUT_FILENAME
 
         await _save_upload(unknown_upload, unknown_path, "未知问题")

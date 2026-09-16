@@ -2,7 +2,7 @@ REQUIREMENT_GROUPS = [
     {
         "id": "files",
         "title": "本期与上期Excel",
-        "summary": "分别上传一份.xlsx文件，程序只读取“问题”工作表。",
+        "summary": "分别上传一份XLS或XLSX文件，程序只读取“问题”工作表。",
     },
     {
         "id": "fields",

@@ -1,15 +1,22 @@
+# Python environments, dependencies and caches
 .venv/
+venv/
+env/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Front-end dependencies and caches
 node_modules/
-work/
-outputs/
-artifacts/
-data/report_cycles/
-*.log
-.DS_Store
-Thumbs.db
+.npm/
+.yarn/
+
+# Secrets and local-only provider configuration
 .env
 .env.*
 !.env.example
@@ -23,3 +30,40 @@ secrets.json
 *.key
 *.p12
 *.pfx
+
+# Real customer data, uploads and runtime state
+data/
+upload/
+uploads/
+incoming/
+
+# Generated reports, exports and working files
+work/
+outputs/
+artifacts/
+reports/
+generated/
+exports/
+*.xlsx
+*.xls
+*.csv
+*.tsv
+
+# Logs, local databases and temporary files
+logs/
+*.log
+*.db
+*.sqlite
+*.sqlite3
+*.tmp
+*.temp
+tmp/
+temp/
+
+# Editor and operating-system files
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

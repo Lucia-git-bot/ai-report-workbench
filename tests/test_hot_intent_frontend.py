@@ -41,25 +41,43 @@ class HotIntentFrontendResultTests(unittest.TestCase):
 
     def test_page_binds_analysis_to_an_existing_report_cycle(self) -> None:
         page = INDEX_HTML.read_text(encoding="utf-8")
-        self.assertIn('id="hot-intent-cycle-select"', page)
-        self.assertIn("仅显示基础数据已经确认的周期", page)
-        self.assertIn('id="hot-intent-cycle-summary"', page)
+        hot_view = page[page.index('id="view-hot-intent"'):page.index('id="view-unknown-question"')]
+        self.assertEqual(hot_view.count('<select '), 1)
+        self.assertEqual(hot_view.count('id="hot-intent-cycle-select"'), 1)
+        self.assertNotIn('id="unknown-cycle-select"', hot_view)
+        self.assertIn("仅显示基础数据已经确认的周期", hot_view)
+        self.assertIn('id="hot-intent-cycle-summary"', hot_view)
         self.assertNotIn('id="start-date" type="date"', page)
         self.assertNotIn('id="end-date" type="date"', page)
 
     def test_cycle_selector_uses_confirmed_cycle_api_and_loads_selected_result(self) -> None:
         script = APP_JS.read_text(encoding="utf-8")
         self.assertIn('fetch("/api/v1/hot-intent/report-cycles")', script)
-        self.assertIn("state.cycles[0]", script)
+        self.assertIn("cycleKey(state.cycles[0])", script)
         self.assertIn("/api/v1/hot-intent/cycle/${encodeURIComponent(cycle.client)}", script)
         self.assertIn('hotIntentCycleSelect.addEventListener("change"', script)
         self.assertIn("resetResults();", script)
 
+    def test_entering_hot_intent_always_refreshes_confirmed_cycles(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        navigate = script[script.index("function navigate(viewName)"):script.index("\nfunction formatSize")]
+        self.assertIn("if (!isMultiClientMonthlyMode()) loadHotIntentCycles();", navigate)
+        self.assertNotIn("isHotIntent && !state.cyclesLoaded", navigate)
+
+    def test_cycle_reload_preserves_valid_selection_otherwise_uses_latest(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        start = script.index("async function loadHotIntentCycles()")
+        end = script.index("\nfunction resetResults", start)
+        loader = script[start:end]
+        self.assertIn("const previousSelection = state.selectedCycle ? cycleKey(state.selectedCycle) :", loader)
+        self.assertIn("state.cycles.some((cycle) => cycleKey(cycle) === previousSelection)", loader)
+        self.assertIn(": cycleKey(state.cycles[0])", loader)
+
     def test_bound_analysis_sends_cycle_identity_and_renders_draft(self) -> None:
         script = APP_JS.read_text(encoding="utf-8")
         self.assertIn('formData.append("client", state.selectedCycle.client)', script)
-        self.assertIn('formData.append("start_date", startDate.value)', script)
-        self.assertIn('formData.append("end_date", endDate.value)', script)
+        self.assertIn('formData.append("start_date", state.selectedCycle.start_date)', script)
+        self.assertIn('formData.append("end_date", state.selectedCycle.end_date)', script)
         self.assertIn("renderHotIntentReview(payload.cycle_binding)", script)
         self.assertIn("热门意图结果待确认", script)
 

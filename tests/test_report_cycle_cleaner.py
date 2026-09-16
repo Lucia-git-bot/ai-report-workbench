@@ -126,6 +126,44 @@ class ReportCycleCleanerTests(unittest.TestCase):
                 previous.cleaned_data["businessData"]["aiAutoResolution"]["monthlyTrend"],
             )
 
+    def test_previous_confirmed_satisfaction_is_persisted_with_current_cycle(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            store = ReportCycleStore(root / "cycles")
+            previous = initialize_history_cycle(_previous_report_data(), store=store)
+            call, platform, ai = _fixtures(root, date(2026, 8, 24))
+
+            result = clean_report_cycle(call, platform, ai, store=store)
+
+            satisfaction = result.cycle.cleaned_data["businessData"]["satisfaction"]
+            previous_satisfaction = previous.cleaned_data["businessData"]["satisfaction"]
+            self.assertEqual(satisfaction["responseCount"], 1)
+            self.assertEqual(satisfaction["positiveCount"], 1)
+            self.assertEqual(satisfaction["positiveRate"], 1.0)
+            self.assertEqual(
+                satisfaction["previousResponseCount"], previous_satisfaction["responseCount"]
+            )
+            self.assertEqual(
+                satisfaction["previousPositiveCount"], previous_satisfaction["positiveCount"]
+            )
+            self.assertEqual(satisfaction["previousPositiveRate"], 1.0)
+
+    def test_missing_previous_satisfaction_remains_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            store = ReportCycleStore(root / "cycles")
+            history = _previous_report_data()
+            history["satisfaction"] = {"responseCount": None, "positiveCount": None}
+            initialize_history_cycle(history, store=store)
+            call, platform, ai = _fixtures(root, date(2026, 8, 24))
+
+            result = clean_report_cycle(call, platform, ai, store=store)
+
+            satisfaction = result.cycle.cleaned_data["businessData"]["satisfaction"]
+            self.assertIsNone(satisfaction["previousResponseCount"])
+            self.assertIsNone(satisfaction["previousPositiveCount"])
+            self.assertIsNone(satisfaction["previousPositiveRate"])
+
     def test_cross_month_and_next_month_use_saved_rolling_state(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

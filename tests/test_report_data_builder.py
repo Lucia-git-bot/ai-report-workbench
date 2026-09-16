@@ -197,6 +197,52 @@ class ReportDataValidationUnitTests(unittest.TestCase):
             self.assertTrue(result["items"][1]["isAdjusted"])
             self.assertFalse(result["items"][2]["isNew"])
 
+    def test_knowledge_change_marker_recognizes_semantics_without_dates(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "knowledge-change-marker.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "知识库"
+            sheet.append(["序号", "意图名称", "回复答案", "变更标记"])
+            markers = [
+                "9.9新增",
+                "本周新增",
+                "新增FAQ",
+                "9.9调整",
+                "答案调整",
+                "本周新增、答案调整",
+                None,
+            ]
+            for index, marker in enumerate(markers, start=1):
+                sheet.append([index, f"问题{index}", f"答案{index}", marker])
+            workbook.save(path)
+            workbook.close()
+
+            result = parse_knowledge_base_workbook(path)
+
+        self.assertEqual(result["newEntryCount"], 4)
+        self.assertEqual(result["adjustedEntryCount"], 3)
+        self.assertEqual(
+            [(item["isNew"], item["isAdjusted"]) for item in result["items"]],
+            [
+                (True, False),
+                (True, False),
+                (True, False),
+                (False, True),
+                (False, True),
+                (True, True),
+                (False, False),
+            ],
+        )
+        self.assertEqual(
+            [item["originalQuestion"] for item in result["items"]],
+            [f"问题{index}" for index in range(1, 8)],
+        )
+        self.assertEqual(
+            [item["originalAnswer"] for item in result["items"]],
+            [f"答案{index}" for index in range(1, 8)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

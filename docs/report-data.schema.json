@@ -449,10 +449,14 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["responseCount", "positiveCount"],
-      "description": "满意度数据；V1只保存参评数和好评数，不派生好评率。",
+      "description": "本期与上期满意度数据；好评率由好评数除以参评数得到。",
       "properties": {
         "responseCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "参评数。", "x-dataSource": "AI读取数据表 / 极联云+AI / 参评数", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
-        "positiveCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "好评数。", "x-dataSource": "AI读取数据表 / 极联云+AI / 好评数", "x-isCalculated": false, "x-formula": null, "x-nullable": true }
+        "positiveCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "好评数。", "x-dataSource": "AI读取数据表 / 极联云+AI / 好评数", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "positiveRate": { "$ref": "#/$defs/nullableRate", "description": "本期好评率。", "x-dataSource": "responseCount、positiveCount", "x-isCalculated": true, "x-formula": "positiveCount / responseCount；参评数为0或缺失时为null", "x-nullable": true },
+        "previousResponseCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "上期参评数。", "x-dataSource": "上一confirmed周期 satisfaction.responseCount", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "previousPositiveCount": { "$ref": "#/$defs/nullableNonNegativeInteger", "description": "上期好评数。", "x-dataSource": "上一confirmed周期 satisfaction.positiveCount", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
+        "previousPositiveRate": { "$ref": "#/$defs/nullableRate", "description": "上期好评率。", "x-dataSource": "previousResponseCount、previousPositiveCount", "x-isCalculated": true, "x-formula": "previousPositiveCount / previousResponseCount；参评数为0或缺失时为null", "x-nullable": true }
       }
     },
     "aiAutoResolution": {
@@ -568,8 +572,8 @@
         "originalAnswer": { "type": ["string", "null"], "description": "知识库原始回复答案，必须保留原文。", "x-dataSource": "AI知识库工作簿 / Sheet1 / 回复答案", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
         "status": { "type": ["string", "null"], "description": "知识库条目原始状态；源文件无该字段时为null。", "x-dataSource": "AI知识库工作簿 / 可选状态字段", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
         "remark": { "type": ["string", "null"], "description": "知识库条目原始备注；源文件无该字段时为null。", "x-dataSource": "AI知识库工作簿 / 可选备注字段", "x-isCalculated": false, "x-formula": null, "x-nullable": true },
-        "isNew": { "type": "boolean", "description": "该条目是否为本周期新增。", "x-dataSource": "status、remark", "x-isCalculated": true, "x-formula": "status或remark包含“新增”时为true，否则为false", "x-nullable": false },
-        "isAdjusted": { "type": "boolean", "description": "该条目是否为本周期调整。", "x-dataSource": "status、remark", "x-isCalculated": true, "x-formula": "status或remark包含“调整”时为true，否则为false", "x-nullable": false }
+        "isNew": { "type": "boolean", "description": "该条目是否为本周期新增。", "x-dataSource": "状态、备注、变更标记或状态备注列", "x-isCalculated": true, "x-formula": "任一标记列包含“新增”时为true，否则为false", "x-nullable": false },
+        "isAdjusted": { "type": "boolean", "description": "该条目是否为本周期调整。", "x-dataSource": "状态、备注、变更标记或状态备注列", "x-isCalculated": true, "x-formula": "任一标记列包含“调整”时为true，否则为false", "x-nullable": false }
       }
     }
   }

@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.services.report_data_builder import ReportDataBuildError, write_report_data
+from app.services.excel_compat import UNSUPPORTED_EXCEL_MESSAGE, is_supported_excel
 from app.services.report_html_generator import (
     DEFAULT_TEMPLATE_PATH,
     ReportHtmlGenerationError,
@@ -119,8 +120,8 @@ def _cleanup_results() -> None:
 def _validate_upload(upload: UploadFile | None, label: str) -> UploadFile:
     if upload is None or not upload.filename:
         raise UploadRequestError(f"请上传{label}。")
-    if Path(upload.filename).suffix.lower() != ".xlsx":
-        raise UploadRequestError(f"{label}格式不正确，当前仅支持 .xlsx 文件。")
+    if not is_supported_excel(upload.filename):
+        raise UploadRequestError(f"{label}格式不正确，{UNSUPPORTED_EXCEL_MESSAGE}")
     return upload
 
 

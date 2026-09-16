@@ -179,10 +179,10 @@ class HotIntentApiValidationTests(unittest.TestCase):
         status_code, _, body = post_analysis(
             current=self.valid,
             previous=self.valid,
-            current_filename="current.xls",
+            current_filename="current.csv",
         )
         self.assertEqual(status_code, 400)
-        self.assertIn("仅支持 .xlsx", json.loads(body)["detail"]["message"])
+        self.assertIn("仅支持 XLS / XLSX", json.loads(body)["detail"]["message"])
 
     def test_workbook_errors_are_safe_and_understandable(self) -> None:
         missing_sheet = self.temp_path / "missing-sheet.xlsx"
@@ -269,8 +269,8 @@ class HotIntentApiValidationTests(unittest.TestCase):
         for element_id in (
             'id="current-file"',
             'id="previous-file"',
-            'id="start-date"',
-            'id="end-date"',
+            'id="hot-intent-cycle-select"',
+            'id="hot-intent-cycle-summary"',
             'id="analyze-button"',
             'id="download-button"',
             'id="result-table-body"',

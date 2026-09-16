@@ -7,14 +7,18 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 INDEX_HTML = PROJECT_ROOT / "app" / "static" / "index.html"
 APP_JS = PROJECT_ROOT / "app" / "static" / "app.js"
+CUSTOMER_CONFIG_JS = PROJECT_ROOT / "app" / "static" / "customer-config.js"
 
 
 class WeeklyReportFrontendTests(unittest.TestCase):
     def test_weekly_report_navigation_is_available(self) -> None:
         page = INDEX_HTML.read_text(encoding="utf-8")
-        nav_start = page.index('data-view="weekly-report"')
-        nav_end = page.index("</button>", nav_start)
-        self.assertNotIn("开发中", page[nav_start:nav_end])
+        config = CUSTOMER_CONFIG_JS.read_text(encoding="utf-8")
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('route: "weekly-report"', config)
+        self.assertIn('title: "周报生成"', config)
+        self.assertIn('document.querySelector("#module-navigation")', script)
+        self.assertIn("WORKBENCH_MODULES.forEach", script)
         self.assertIn('id="view-weekly-report"', page)
         self.assertNotIn('id="view-coming-soon"', page)
 

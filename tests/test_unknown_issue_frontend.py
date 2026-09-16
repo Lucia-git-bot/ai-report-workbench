@@ -13,11 +13,12 @@ class UnknownIssueFrontendTests(unittest.TestCase):
     def test_navigation_opens_a_real_unknown_issue_view(self) -> None:
         page = INDEX_HTML.read_text(encoding="utf-8")
         self.assertIn('id="view-unknown-question"', page)
-        nav_start = page.index('data-view="unknown-question"')
-        nav_end = page.index("</button>", nav_start)
-        self.assertNotIn("开发中", page[nav_start:nav_end])
-        self.assertIn("包含知识库匹配能力", page[nav_start:nav_end])
-        self.assertNotIn('data-view="knowledge-match"', page)
+        script = APP_JS.read_text(encoding="utf-8")
+        config = (PROJECT_ROOT / "app" / "static" / "customer-config.js").read_text(encoding="utf-8")
+        self.assertIn('route: "unknown-issue"', config)
+        self.assertIn('view: "unknown-question"', config)
+        self.assertNotIn('route: "knowledge-match"', config)
+        self.assertNotIn('"knowledge-match":', script)
 
     def test_unknown_issue_page_explains_the_integrated_flow(self) -> None:
         page = INDEX_HTML.read_text(encoding="utf-8")
@@ -129,6 +130,70 @@ class UnknownIssueFrontendTests(unittest.TestCase):
         self.assertIn('id="unknown-confirm-button"', page)
         self.assertIn("downloadUnknownResult", script)
         self.assertIn("confirmUnknownResult", script)
+
+    def test_manual_review_rows_can_be_added_without_copying_text(self) -> None:
+        page = INDEX_HTML.read_text(encoding="utf-8")
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn("部分匹配 / 人工确认", page)
+        self.assertIn("加入本期新增问题", script)
+        self.assertIn("dataset.addManualQuestion", script)
+        self.assertIn("addManualReviewQuestion(item)", script)
+        self.assertIn("questionText: question", script)
+        self.assertIn('sourceType: "manual_confirm"', script)
+
+    def test_custom_questions_are_added_as_individual_editable_items(self) -> None:
+        page = INDEX_HTML.read_text(encoding="utf-8")
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('id="unknown-add-custom-button"', page)
+        self.assertIn("+ 自定义添加问题", page)
+        self.assertIn("function addCustomUnknownQuestion", script)
+        self.assertIn('sourceType: "manual_add"', script)
+        self.assertIn("data-unknown-final-question", script)
+
+    def test_manual_and_custom_items_can_be_deleted(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('class="unknown-review-remove"', script)
+        self.assertIn("unknownState.extraReviewItems = unknownState.extraReviewItems.filter", script)
+        self.assertIn("item.remove()", script)
+
+    def test_confirmation_submits_sources_and_blocks_exact_duplicates(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        start = script.index("async function confirmUnknownResult()")
+        end = script.index("\nasync function downloadUnknownResult", start)
+        confirmation = script[start:end]
+        self.assertIn("sourceType: item.dataset.sourceType", confirmation)
+        self.assertIn("sourceId: item.dataset.sourceId", confirmation)
+        self.assertIn("存在完全相同的新增问题", confirmation)
+
+    def test_weekly_report_primary_flow_still_has_no_manual_question_box(self) -> None:
+        page = INDEX_HTML.read_text(encoding="utf-8")
+        weekly = page[page.index('id="view-weekly-report"'):]
+        primary = weekly[:weekly.index('id="report-legacy-workflow"')]
+        self.assertNotIn('id="report-new-questions"', primary)
+
+    def test_confirmed_result_has_edit_button(self) -> None:
+        page = INDEX_HTML.read_text(encoding="utf-8")
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('id="unknown-edit-button"', page)
+        self.assertIn("编辑结果", page)
+        self.assertIn('unknownEditButton.hidden = unknownState.status !== "confirmed"', script)
+
+    def test_edit_button_reopens_saved_result_without_resubmitting_analysis(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        start = script.index("async function editConfirmedUnknownResult()")
+        end = script.index("\nasync function downloadUnknownResult", start)
+        editing = script[start:end]
+        self.assertIn('fetch("/api/v1/unknown-issue/edit-confirmed"', editing)
+        self.assertIn("unknownState.isEditingConfirmed = true", editing)
+        self.assertIn("未知问题结果待重新确认", script)
+        self.assertNotIn("new_faq_candidates", editing)
+
+    def test_editing_uses_existing_inputs_and_requires_reconfirmation(self) -> None:
+        script = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('input.disabled = confirmed', script)
+        self.assertIn('remove.hidden = confirmed', script)
+        self.assertIn('select.disabled = unknownState.status === "confirmed"', script)
+        self.assertIn('"确认未知问题结果"', script)
 
 
 if __name__ == "__main__":

@@ -19,9 +19,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from openpyxl import load_workbook
 from openpyxl.utils.datetime import from_excel
-from openpyxl.utils.exceptions import InvalidFileException
+
+from app.services.excel_compat import ExcelCompatibilityError, load_excel_workbook
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -114,11 +114,9 @@ def _source_name(source: object) -> str | None:
 
 def _open_workbook(source: object, *, label: str, read_only: bool = True):
     try:
-        return load_workbook(source, read_only=read_only, data_only=True)
-    except (InvalidFileException, OSError, ValueError, KeyError) as exc:
-        raise WorkbookReadError(f"{label}无法读取，请确认文件为有效的.xlsx文件。") from exc
-    except Exception as exc:
-        raise WorkbookReadError(f"{label}无法读取，文件可能已损坏或格式不受支持。") from exc
+        return load_excel_workbook(source, read_only=read_only, data_only=True)
+    except ExcelCompatibilityError as exc:
+        raise WorkbookReadError(f"{label}：{exc}") from exc
 
 
 def _require_sheet(workbook, names: Sequence[str], *, file_label: str):
@@ -976,6 +974,8 @@ def _parse_service_export(
     return {
         **current,
         "previousAverageDuration": None if previous is None else previous["averageDuration"],
+        "previousResponseCount": None if previous is None else previous["responseCount"],
+        "previousPositiveCount": None if previous is None else previous["positiveCount"],
     }
 
 
@@ -1305,6 +1305,19 @@ def _parse_call_ai_workbook(source: object, checks: list[ValidationCheck]) -> di
             "satisfaction": {
                 "responseCount": service_export["responseCount"],
                 "positiveCount": service_export["positiveCount"],
+                "positiveRate": _as_float(_safe_ratio(
+                    service_export["positiveCount"],
+                    service_export["responseCount"],
+                )),
+                "previousResponseCount": service_export["previousResponseCount"],
+                "previousPositiveCount": service_export["previousPositiveCount"],
+                "previousPositiveRate": _as_float(_safe_ratio(
+                    service_export["previousPositiveCount"],
+                    service_export["previousResponseCount"],
+                )) if (
+                    service_export["previousPositiveCount"] is not None
+                    and service_export["previousResponseCount"] is not None
+                ) else None,
             },
             "aiAutoResolution": ai_auto_resolution,
         }
@@ -1494,6 +1507,17 @@ def _optional_header(normalized: Sequence[str], keyword: str) -> int | None:
     return next((index for index, value in enumerate(normalized) if keyword in value), None)
 
 
+def _knowledge_marker_columns(normalized: Sequence[str]) -> tuple[int, ...]:
+    """Return every existing status/remark column that can carry change markers."""
+
+    keywords = ("状态", "备注", "变更标记")
+    return tuple(
+        index
+        for index, value in enumerate(normalized)
+        if any(keyword in value for keyword in keywords)
+    )
+
+
 def parse_knowledge_base_workbook(
     source: object, *, checks: list[ValidationCheck] | None = None
 ) -> dict[str, Any]:
@@ -1504,7 +1528,7 @@ def parse_knowledge_base_workbook(
     try:
         selected_sheet = None
         header_row = None
-        columns: dict[str, int] | None = None
+        columns: dict[str, Any] | None = None
         for sheet in workbook.worksheets:
             matrix = _sheet_matrix(sheet)
             try:
@@ -1516,11 +1540,19 @@ def parse_knowledge_base_workbook(
             selected_sheet = sheet
             header_row = candidate_row
             normalized = [_text(value) for value in matrix[candidate_row]]
+            marker_columns = _knowledge_marker_columns(normalized)
+            status_column = _optional_header(normalized, "状态")
+            change_marker_column = _optional_header(normalized, "变更标记")
             columns = {
                 **candidate_columns,
                 "序号": normalized.index("序号") if "序号" in normalized else -1,
-                "状态": _optional_header(normalized, "状态"),
+                "状态": (
+                    status_column
+                    if status_column is not None
+                    else change_marker_column
+                ),
                 "备注": _optional_header(normalized, "备注"),
+                "标记列": marker_columns,
             }
             break
         if selected_sheet is None or header_row is None or columns is None:
@@ -1567,7 +1599,16 @@ def parse_knowledge_base_workbook(
             )
             status = None if status_value is None else str(status_value)
             remark = None if remark_value is None else str(remark_value)
-            marker_text = f"{status or ''}\n{remark or ''}"
+            marker_text = "\n".join(
+                str(value)
+                for column in columns["标记列"]
+                if (
+                    value := _merged_cell_value(
+                        selected_sheet, row_number, int(column) + 1
+                    )
+                )
+                is not None
+            )
             items.append(
                 {
                     "sequenceNumber": sequence_number,

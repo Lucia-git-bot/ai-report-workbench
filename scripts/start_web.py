@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import ipaddress
 import os
 import socket
 import sys
@@ -14,11 +15,13 @@ import webbrowser
 from pathlib import Path
 
 
-HOST = "127.0.0.1"
-PORT = 8000
+BIND_HOST = "0.0.0.0"
+LOCAL_HOST = "127.0.0.1"
+PORT = 8001
 APP_TARGET = "app.main:app"
-HEALTH_URL = f"http://{HOST}:{PORT}/api/health"
-PAGE_URL = f"http://{HOST}:{PORT}/#hot-intent"
+LOCAL_BASE_URL = f"http://{LOCAL_HOST}:{PORT}"
+HEALTH_URL = f"{LOCAL_BASE_URL}/api/health"
+PAGE_URL = f"{LOCAL_BASE_URL}/#home"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -49,7 +52,7 @@ def check_project() -> bool:
 def check_port() -> bool:
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        probe.bind((HOST, PORT))
+        probe.bind((BIND_HOST, PORT))
     except OSError:
         print(f"[ERROR] Port {PORT} is already in use.", flush=True)
         print(f"If the app is already running, open: {PAGE_URL}", flush=True)
@@ -57,6 +60,58 @@ def check_port() -> bool:
     finally:
         probe.close()
     return True
+
+
+def detect_lan_ipv4() -> str | None:
+    """Return one unambiguous private IPv4 address, otherwise ask for ipconfig."""
+
+    candidates: set[str] = set()
+    try:
+        addresses = socket.getaddrinfo(
+            socket.gethostname(), None, family=socket.AF_INET, type=socket.SOCK_STREAM
+        )
+    except OSError:
+        addresses = []
+    for address in addresses:
+        candidates.add(address[4][0])
+
+    try:
+        route_probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            route_probe.connect(("192.0.2.1", 9))
+            candidates.add(route_probe.getsockname()[0])
+        finally:
+            route_probe.close()
+    except OSError:
+        pass
+
+    usable = []
+    for candidate in candidates:
+        try:
+            address = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        if (
+            address.version == 4
+            and address.is_private
+            and not address.is_loopback
+            and not address.is_link_local
+            and not address.is_unspecified
+        ):
+            usable.append(candidate)
+    return usable[0] if len(usable) == 1 else None
+
+
+def log_access_urls() -> None:
+    print(f"[INFO] Local access: {LOCAL_BASE_URL}", flush=True)
+    lan_ipv4 = detect_lan_ipv4()
+    if lan_ipv4:
+        print(f"[INFO] LAN access: http://{lan_ipv4}:{PORT}", flush=True)
+    else:
+        print(
+            f"[INFO] LAN access: run ipconfig and open http://<IPv4>:{PORT}",
+            flush=True,
+        )
 
 
 def log_ai_provider_mode() -> None:
@@ -114,7 +169,8 @@ def main() -> int:
     if not check_port():
         return 4
 
-    print(f"[INFO] Starting AI Report Workbench at http://{HOST}:{PORT}", flush=True)
+    print(f"[INFO] Listening on all network interfaces: {BIND_HOST}:{PORT}", flush=True)
+    log_access_urls()
     print("[INFO] Keep this window open. Close it or press Ctrl+C to stop the server.", flush=True)
     if "--no-browser" in sys.argv[1:]:
         print(f"[INFO] Browser auto-open skipped. Open: {PAGE_URL}", flush=True)
@@ -122,7 +178,7 @@ def main() -> int:
         threading.Thread(target=open_browser_when_ready, daemon=True).start()
 
     try:
-        uvicorn.run(APP_TARGET, host=HOST, port=PORT, reload=False)
+        uvicorn.run(APP_TARGET, host=BIND_HOST, port=PORT, reload=False)
     except KeyboardInterrupt:
         pass
     except Exception as exc:

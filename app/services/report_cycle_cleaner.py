@@ -158,6 +158,7 @@ def _build_business_data(
 ) -> dict[str, Any]:
     previous_summary = previous_business["callOverview"]["summary"]
     previous_20 = previous_business["answerWithin20Seconds"]
+    previous_satisfaction = previous_business["satisfaction"]
     previous_ai = previous_business["aiAutoResolution"]
     daily_trend: list[dict[str, Any]] = []
     for current_date in period_dates:
@@ -235,6 +236,19 @@ def _build_business_data(
         "satisfaction": {
             "responseCount": int(platform_values["responseCount"]),
             "positiveCount": int(platform_values["positiveCount"]),
+            "positiveRate": _ratio(
+                int(platform_values["positiveCount"]),
+                int(platform_values["responseCount"]),
+            ),
+            "previousResponseCount": previous_satisfaction.get("responseCount"),
+            "previousPositiveCount": previous_satisfaction.get("positiveCount"),
+            "previousPositiveRate": _ratio(
+                previous_satisfaction.get("positiveCount"),
+                previous_satisfaction.get("responseCount"),
+            ) if (
+                previous_satisfaction.get("positiveCount") is not None
+                and previous_satisfaction.get("responseCount") is not None
+            ) else None,
         },
         "aiAutoResolution": {
             "aiSessions": total["aiSessions"],

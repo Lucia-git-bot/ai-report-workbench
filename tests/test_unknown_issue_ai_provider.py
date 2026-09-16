@@ -19,6 +19,8 @@ from app.services.unknown_issue_ai_provider import (
     OpenAICompatibleChatClient,
     OpenAIUnknownIssueAIProvider,
     UnknownIssueAISettings,
+    _extract_responses_text,
+    _extract_responses_usage,
     load_unknown_issue_ai_settings,
 )
 from app.api.unknown_issue import _provider_runtime_label, get_ai_provider
@@ -26,6 +28,9 @@ from app.services.unknown_issue_demo_provider import DemoUnknownIssueAIProvider
 from app.services.unknown_issue_processor import (
     AIOutputValidationError,
     AIProcessingError,
+    GroupedIssue,
+    IssueDisposition,
+    KnowledgeBaseItem,
     SourceUnknownIssue,
     analyze_unknown_issues,
 )
@@ -69,8 +74,22 @@ class SequenceJSONClient:
         self.responses = list(responses)
         self.calls: list[dict] = []
 
-    def complete_json(self, *, system_prompt: str, user_payload: object) -> dict:
-        self.calls.append({"system_prompt": system_prompt, "user_payload": user_payload})
+    def complete_json(
+        self,
+        *,
+        system_prompt: str,
+        user_payload: object,
+        stage: str = "其他",
+        input_count: int = 0,
+    ) -> dict:
+        self.calls.append(
+            {
+                "system_prompt": system_prompt,
+                "user_payload": user_payload,
+                "stage": stage,
+                "input_count": input_count,
+            }
+        )
         if not self.responses:
             raise AssertionError("Unexpected AI call")
         return self.responses.pop(0)
@@ -123,15 +142,29 @@ class FakeOpenAIServer:
                     self.wfile.write(encoded)
                     return
                 response_payload = {
-                    "choices": [
+                    "output": [
                         {
-                            "message": {
-                                "role": "assistant",
-                                "content": json.dumps(response_content, ensure_ascii=False),
-                            }
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": json.dumps(response_content, ensure_ascii=False),
+                                }
+                            ],
                         }
                     ]
                 }
+                if "__usage__" in response_content:
+                    response_payload["usage"] = response_content["__usage__"]
+                    response_content = {
+                        key: value
+                        for key, value in response_content.items()
+                        if key != "__usage__"
+                    }
+                    response_payload["output"][0]["content"][0]["text"] = json.dumps(
+                        response_content, ensure_ascii=False
+                    )
                 encoded = json.dumps(response_payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -164,36 +197,51 @@ class UnknownIssueAIConfigurationTests(unittest.TestCase):
     def test_missing_api_key_returns_required_message(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             config = Path(temp_dir) / "ai.json"
-            config.write_text("{}", encoding="utf-8")
+            config.write_text(
+                json.dumps(
+                    {
+                        "unknown_issue": {
+                            "provider": "litellm",
+                            "api_key": "must-not-be-read-from-file",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
             with self.assertRaisesRegex(
                 AIProviderConfigurationError,
-                "AI分析服务未配置，请完成配置后运行",
+                "LITELLM_API_KEY",
             ):
                 load_unknown_issue_ai_settings({}, config_path=config)
 
-    def test_json_config_is_used_when_environment_is_not_configured(self) -> None:
+    def test_non_secret_json_config_is_used_with_environment_key(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             config = Path(temp_dir) / "ai.json"
             config.write_text(
                 json.dumps(
                     {
                         "unknown_issue": {
+                            "provider": "litellm",
                             "base_url": "https://config.example/v1",
-                            "api_key": "config-secret",
                             "username": "config-user",
                             "model": "config-model",
+                            "wire_api": "responses",
+                            "reasoning_effort": "high",
                         }
                     }
                 ),
                 encoding="utf-8",
             )
-            settings = load_unknown_issue_ai_settings({}, config_path=config)
+            settings = load_unknown_issue_ai_settings(
+                {"LITELLM_API_KEY": "env-secret"}, config_path=config
+            )
 
         self.assertEqual(settings.base_url, "https://config.example/v1")
-        self.assertEqual(settings.api_key, "config-secret")
+        self.assertEqual(settings.api_key, "env-secret")
         self.assertEqual(settings.username, "config-user")
         self.assertEqual(settings.model, "config-model")
-        self.assertNotIn("config-secret", repr(settings))
+        self.assertEqual(settings.reasoning_effort, "high")
+        self.assertNotIn("env-secret", repr(settings))
         self.assertNotIn("config-user", repr(settings))
 
     def test_environment_variables_take_priority_over_json_config(self) -> None:
@@ -203,10 +251,12 @@ class UnknownIssueAIConfigurationTests(unittest.TestCase):
                 json.dumps(
                     {
                         "unknown_issue": {
+                            "provider": "litellm",
                             "base_url": "https://config.example/v1",
-                            "api_key": "config-secret",
                             "username": "config-user",
                             "model": "config-model",
+                            "wire_api": "responses",
+                            "reasoning_effort": "low",
                         }
                     }
                 ),
@@ -214,10 +264,11 @@ class UnknownIssueAIConfigurationTests(unittest.TestCase):
             )
             settings = load_unknown_issue_ai_settings(
                 {
-                    "COMPANY_AI_BASE_URL": "https://env.example/v1",
-                    "COMPANY_AI_API_KEY": "env-secret",
-                    "COMPANY_AI_USERNAME": "env-user",
-                    "COMPANY_AI_MODEL": "env-model",
+                    "LITELLM_BASE_URL": "https://env.example/v1",
+                    "LITELLM_API_KEY": "env-secret",
+                    "LITELLM_USERNAME": "env-user",
+                    "LITELLM_MODEL": "env-model",
+                    "LITELLM_REASONING_EFFORT": "medium",
                 },
                 config_path=config,
             )
@@ -225,6 +276,7 @@ class UnknownIssueAIConfigurationTests(unittest.TestCase):
         self.assertEqual(settings.api_key, "env-secret")
         self.assertEqual(settings.username, "env-user")
         self.assertEqual(settings.model, "env-model")
+        self.assertEqual(settings.reasoning_effort, "medium")
         self.assertNotIn("env-secret", repr(settings))
         self.assertNotIn("env-user", repr(settings))
 
@@ -235,10 +287,11 @@ class UnknownIssueAIConfigurationTests(unittest.TestCase):
                 json.dumps(
                     {
                         "unknown_issue": {
+                            "provider": "litellm",
                             "base_url": "https://config.example/v1",
-                            "api_key": "never-print-this-test-key",
                             "username": "never-print-this-test-user",
                             "model": "config-model",
+                            "wire_api": "responses",
                         }
                     }
                 ),
@@ -247,6 +300,7 @@ class UnknownIssueAIConfigurationTests(unittest.TestCase):
             environment = {
                 "UNKNOWN_ISSUE_AI_CONFIG_FILE": str(config),
                 "UNKNOWN_ISSUE_AI_MODE": "auto",
+                "LITELLM_API_KEY": "never-print-this-test-key",
             }
             output = StringIO()
             with patch.dict(os.environ, environment, clear=True), redirect_stdout(output):
@@ -254,41 +308,70 @@ class UnknownIssueAIConfigurationTests(unittest.TestCase):
 
         logged = output.getvalue()
         self.assertIn(
-            "AI Provider: real company AI provider (model=config-model)",
+            "AI Provider: LiteLLM Responses provider (model=config-model)",
             logged,
         )
         self.assertNotIn("never-print-this-test-key", logged)
         self.assertNotIn("never-print-this-test-user", logged)
 
-    def test_company_username_is_required_when_api_key_is_configured(self) -> None:
+    def test_litellm_username_defaults_to_required_header_value(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             config = Path(temp_dir) / "ai.json"
             config.write_text("{}", encoding="utf-8")
-            with self.assertRaisesRegex(
-                AIProviderConfigurationError,
-                "COMPANY_AI_USERNAME",
-            ):
-                load_unknown_issue_ai_settings(
-                    {"COMPANY_AI_API_KEY": "test-secret"},
-                    config_path=config,
-                )
+            settings = load_unknown_issue_ai_settings(
+                {"LITELLM_API_KEY": "test-secret"}, config_path=config
+            )
+        self.assertEqual(settings.username, "lushuqin")
 
-    def test_company_gateway_and_luna_are_the_real_provider_defaults(self) -> None:
+    def test_litellm_responses_and_sol_are_the_real_provider_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             config = Path(temp_dir) / "ai.json"
             config.write_text("{}", encoding="utf-8")
             settings = load_unknown_issue_ai_settings(
                 {
-                    "COMPANY_AI_API_KEY": "test-secret",
-                    "COMPANY_AI_USERNAME": "test-user",
+                    "LITELLM_API_KEY": "test-secret",
                 },
                 config_path=config,
             )
         self.assertEqual(
             settings.endpoint,
-            "https://azure_openai.vocustcorp.com/openai/v1/chat/completions",
+            "https://litellm-ai.cemsmart.com/v1/responses",
         )
-        self.assertEqual(settings.model, "gpt-5.6-luna")
+        self.assertEqual(settings.model, "gpt-5.6-sol")
+        self.assertEqual(settings.reasoning_effort, "medium")
+        self.assertEqual(settings.username, "lushuqin")
+
+    def test_legacy_provider_environment_cannot_override_litellm(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = Path(temp_dir) / "ai.json"
+            config.write_text("{}", encoding="utf-8")
+            settings = load_unknown_issue_ai_settings(
+                {
+                    "LITELLM_API_KEY": "litellm-secret",
+                    "COMPANY_AI_BASE_URL": "https://legacy.example/v1",
+                    "COMPANY_AI_MODEL": "legacy-model",
+                    "OPENAI_API_KEY": "legacy-secret",
+                },
+                config_path=config,
+            )
+        self.assertEqual(settings.endpoint, "https://litellm-ai.cemsmart.com/v1/responses")
+        self.assertEqual(settings.model, "gpt-5.6-sol")
+        self.assertEqual(settings.api_key, "litellm-secret")
+
+    def test_responses_output_text_is_extracted_without_chat_choices(self) -> None:
+        payload = {
+            "output": [
+                {"type": "reasoning", "summary": []},
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [
+                        {"type": "output_text", "text": '{"status":"OK"}'}
+                    ],
+                },
+            ]
+        }
+        self.assertEqual(_extract_responses_text(payload), '{"status":"OK"}')
 
     def test_frontend_contains_required_unconfigured_message(self) -> None:
         script = Path("app/static/app.js").read_text(encoding="utf-8")
@@ -299,18 +382,18 @@ class UnknownIssueAIConfigurationTests(unittest.TestCase):
             "UNKNOWN_ISSUE_AI_PROVIDER": "",
             "UNKNOWN_ISSUE_AI_REPLAY": "",
             "UNKNOWN_ISSUE_AI_MODE": "auto",
-            "COMPANY_AI_BASE_URL": "https://example.test/v1",
-            "COMPANY_AI_API_KEY": "test-secret",
-            "COMPANY_AI_USERNAME": "test-user",
-            "COMPANY_AI_MODEL": "test-model",
+            "LITELLM_BASE_URL": "https://example.test/v1",
+            "LITELLM_API_KEY": "test-secret",
+            "LITELLM_USERNAME": "test-user",
+            "LITELLM_MODEL": "test-model",
         }
         with patch.dict(os.environ, values, clear=False):
             provider, label = get_ai_provider()
         self.assertIsInstance(provider, OpenAIUnknownIssueAIProvider)
-        self.assertEqual(label, "real-company-ai:test-model")
+        self.assertEqual(label, "litellm:test-model")
         self.assertEqual(
             _provider_runtime_label(provider, label),
-            "real company AI provider (model=test-model)",
+            "LiteLLM Responses provider (model=test-model)",
         )
 
     def test_real_api_configuration_takes_priority_over_replay(self) -> None:
@@ -318,25 +401,23 @@ class UnknownIssueAIConfigurationTests(unittest.TestCase):
             "UNKNOWN_ISSUE_AI_PROVIDER": "",
             "UNKNOWN_ISSUE_AI_REPLAY": "tests/fixtures/unknown_issue_historical_replay.json",
             "UNKNOWN_ISSUE_AI_MODE": "auto",
-            "COMPANY_AI_BASE_URL": "https://example.test/v1",
-            "COMPANY_AI_API_KEY": "test-secret",
-            "COMPANY_AI_USERNAME": "test-user",
-            "COMPANY_AI_MODEL": "test-model",
+            "LITELLM_BASE_URL": "https://example.test/v1",
+            "LITELLM_API_KEY": "test-secret",
+            "LITELLM_USERNAME": "test-user",
+            "LITELLM_MODEL": "test-model",
         }
         with patch.dict(os.environ, values, clear=False):
             provider, label = get_ai_provider()
         self.assertIsInstance(provider, OpenAIUnknownIssueAIProvider)
-        self.assertEqual(label, "real-company-ai:test-model")
+        self.assertEqual(label, "litellm:test-model")
 
     def test_demo_mode_can_be_forced_for_repeatable_testing(self) -> None:
         values = {
             "UNKNOWN_ISSUE_AI_PROVIDER": "",
             "UNKNOWN_ISSUE_AI_REPLAY": "",
             "UNKNOWN_ISSUE_AI_MODE": "demo",
-            "COMPANY_AI_BASE_URL": "https://example.test/v1",
-            "COMPANY_AI_API_KEY": "test-secret",
-            "COMPANY_AI_USERNAME": "test-user",
-            "COMPANY_AI_MODEL": "test-model",
+            "LITELLM_BASE_URL": "https://example.test/v1",
+            "LITELLM_API_KEY": "test-secret",
         }
         with patch.dict(os.environ, values, clear=False):
             provider, label = get_ai_provider()
@@ -406,8 +487,10 @@ class OpenAIUnknownIssueProviderTests(unittest.TestCase):
         )
         diagnostic = "\n".join(captured.output)
         self.assertIn("source_order=1", diagnostic)
-        self.assertIn("标准问法A", diagnostic)
-        self.assertIn("标准问法B", diagnostic)
+        self.assertIn("candidate_group_count=2", diagnostic)
+        self.assertNotIn("冲突问题", diagnostic)
+        self.assertNotIn("标准问法A", diagnostic)
+        self.assertNotIn("标准问法B", diagnostic)
 
     def test_missing_source_is_explicitly_repaired_as_a_new_group(self) -> None:
         client = SequenceJSONClient(
@@ -508,24 +591,208 @@ class OpenAIUnknownIssueProviderTests(unittest.TestCase):
 
         self.assertEqual(len(client.calls), 1)
 
-    def test_http_error_message_redacts_the_api_key(self) -> None:
+    def test_http_error_message_and_logs_redact_credentials(self) -> None:
         secret = "never-expose-this-test-key"
-        responses = [{"__http_status__": 401, "message": f"invalid key: {secret}"}]
+        username = "never-expose-this-test-user"
+        responses = [
+            {
+                "__http_status__": 401,
+                "message": f"invalid key: {secret}; invalid user: {username}",
+            }
+        ]
         with FakeOpenAIServer(responses) as server:
             settings = UnknownIssueAISettings(
                 base_url=server.base_url,
                 api_key=secret,
+                username=username,
+                model="test-model",
+                timeout_seconds=5,
+            )
+            client = OpenAICompatibleChatClient(settings)
+            with (
+                self.assertLogs(
+                    "uvicorn.error", level="WARNING"
+                ) as logs,
+                self.assertRaises(AIProcessingError) as captured,
+            ):
+                client.complete_json(
+                    system_prompt="test",
+                    user_payload={"test": True},
+                    stage="其他-凭证脱敏测试",
+                    input_count=1,
+                )
+
+        diagnostic = "\n".join([str(captured.exception), *logs.output])
+        self.assertNotIn(secret, diagnostic)
+        self.assertNotIn(username, diagnostic)
+        self.assertIn("***REDACTED***", str(captured.exception))
+
+    def test_first_500_is_retried_and_second_attempt_returns_one_result(self) -> None:
+        responses = [
+            {"__http_status__": 500, "message": "temporary upstream failure"},
+            {
+                "groups": [
+                    {
+                        "source_orders": [0],
+                        "disposition": "低价值问题",
+                        "standard_question": "测试标准问法",
+                        "category": "其他",
+                        "reason": "测试",
+                        "manual_confirmation_point": "",
+                    }
+                ]
+            },
+        ]
+        with (
+            FakeOpenAIServer(responses) as server,
+            patch("app.services.unknown_issue_ai_provider.time.sleep") as sleep,
+            self.assertLogs("uvicorn.error", level="INFO") as logs,
+        ):
+            settings = UnknownIssueAISettings(
+                base_url=server.base_url,
+                api_key="test-secret",
+                username="test-user",
+                model="test-model",
+                timeout_seconds=5,
+            )
+            provider = OpenAIUnknownIssueAIProvider(settings)
+
+            result = provider.classify_and_group((source_row(0, "测试问题"),))
+
+        self.assertEqual(len(server.requests), 2)
+        sleep.assert_called_once_with(2.0)
+        self.assertEqual(len(result.groups), 1)
+        self.assertEqual(result.groups[0].source_orders, (0,))
+        diagnostic = "\n".join(logs.output)
+        self.assertIn("call=1", diagnostic)
+        self.assertIn("stage=首次问题清洗/归并", diagnostic)
+        self.assertIn("input_count=1", diagnostic)
+        self.assertIn("request_chars=", diagnostic)
+        self.assertIn("request_bytes=", diagnostic)
+        self.assertIn("estimated_tokens=", diagnostic)
+        self.assertIn("model=test-model", diagnostic)
+        self.assertIn("started_at=", diagnostic)
+        self.assertIn("elapsed_seconds=", diagnostic)
+        self.assertIn("http_status=500", diagnostic)
+
+    def test_three_consecutive_500_responses_fail_after_three_attempts(self) -> None:
+        responses = [
+            {"__http_status__": 500, "message": "temporary failure 1"},
+            {"__http_status__": 500, "message": "temporary failure 2"},
+            {"__http_status__": 500, "message": "temporary failure 3"},
+        ]
+        with (
+            FakeOpenAIServer(responses) as server,
+            patch("app.services.unknown_issue_ai_provider.time.sleep") as sleep,
+        ):
+            settings = UnknownIssueAISettings(
+                base_url=server.base_url,
+                api_key="test-secret",
                 username="test-user",
                 model="test-model",
                 timeout_seconds=5,
             )
             client = OpenAICompatibleChatClient(settings)
-            with self.assertRaises(AIProcessingError) as captured:
-                client.complete_json(system_prompt="test", user_payload={"test": True})
+            with self.assertRaisesRegex(
+                AIProcessingError,
+                "阶段：知识库匹配-候选检索.*输入数量：482.*请求字符数",
+            ):
+                client.complete_json(
+                    system_prompt="test",
+                    user_payload={"knowledge_catalog": [1, 2, 3]},
+                    stage="知识库匹配-候选检索",
+                    input_count=482,
+                )
 
-        message = str(captured.exception)
-        self.assertNotIn(secret, message)
-        self.assertIn("***REDACTED***", message)
+        self.assertEqual(len(server.requests), 3)
+        self.assertEqual(
+            [item.args[0] for item in sleep.call_args_list],
+            [2.0, 5.0],
+        )
+
+    def test_401_and_403_are_not_retried(self) -> None:
+        for status_code in (401, 403):
+            with self.subTest(status_code=status_code):
+                responses = [
+                    {"__http_status__": status_code, "message": "access denied"}
+                ]
+                with FakeOpenAIServer(responses) as server:
+                    settings = UnknownIssueAISettings(
+                        base_url=server.base_url,
+                        api_key="test-secret",
+                        username="test-user",
+                        model="test-model",
+                        timeout_seconds=5,
+                    )
+                    client = OpenAICompatibleChatClient(settings)
+                    with self.assertRaisesRegex(AIProcessingError, f"HTTP {status_code}"):
+                        client.complete_json(
+                            system_prompt="test",
+                            user_payload={"test": True},
+                            stage="其他-鉴权测试",
+                            input_count=1,
+                        )
+
+                self.assertEqual(len(server.requests), 1)
+
+    def test_large_knowledge_catalog_is_batched_and_shortlist_is_consolidated(self) -> None:
+        client = SequenceJSONClient(
+            [
+                {"candidate_orders": [0]},
+                {"candidate_orders": [1]},
+                {"candidate_orders": [2]},
+                {"candidate_orders": [1, 2]},
+            ]
+        )
+        settings = UnknownIssueAISettings(
+            base_url="https://example.test/v1",
+            api_key="test-secret",
+            username="test-user",
+            model="test-model",
+            candidate_limit=2,
+        )
+        provider = OpenAIUnknownIssueAIProvider(settings, client=client)
+        issue = GroupedIssue(
+            issue_id="issue-1",
+            source_rows=(source_row(0, "需要匹配的问题"),),
+            disposition=IssueDisposition.HIGH_FREQUENCY,
+            standard_question="需要匹配的标准问法？",
+            category="检查与检验项目",
+            reason="测试",
+            manual_confirmation_point="",
+            merged_inquiry_count=Decimal("1"),
+            original_question_count=1,
+            first_seen_order=0,
+            frequency_rank=1,
+        )
+        knowledge_items = tuple(
+            KnowledgeBaseItem(
+                excel_row=index + 2,
+                source_order=index,
+                question=f"知识库问题{index}",
+                answer="较长答案" * 20,
+            )
+            for index in range(3)
+        )
+
+        with patch(
+            "app.services.unknown_issue_ai_provider."
+            "KNOWLEDGE_CATALOG_BATCH_BYTE_BUDGET",
+            1,
+        ):
+            selected = provider._select_knowledge_candidates(issue, knowledge_items)
+
+        self.assertEqual([item.source_order for item in selected], [1, 2])
+        self.assertEqual(len(client.calls), 4)
+        self.assertEqual(
+            [call["stage"] for call in client.calls],
+            [
+                "知识库匹配-候选检索分批1/3",
+                "知识库匹配-候选检索分批2/3",
+                "知识库匹配-候选检索分批3/3",
+                "知识库匹配-候选汇总",
+            ],
+        )
 
     def test_configured_provider_calls_compatible_api_and_completes_pipeline(self) -> None:
         responses = [
@@ -593,7 +860,7 @@ class OpenAIUnknownIssueProviderTests(unittest.TestCase):
         self.assertEqual(len(analysis.classification.high_frequency_issues), 1)
         self.assertEqual(len(analysis.final_new_faq_candidates), 1)
         self.assertEqual(len(server.requests), 4)
-        self.assertTrue(all(item["path"] == "/v1/chat/completions" for item in server.requests))
+        self.assertTrue(all(item["path"] == "/v1/responses" for item in server.requests))
         self.assertTrue(
             all(item["authorization"] == "Bearer test-secret" for item in server.requests)
         )
@@ -608,18 +875,158 @@ class OpenAIUnknownIssueProviderTests(unittest.TestCase):
         )
         self.assertTrue(
             all(
-                [message["role"] for message in item["payload"]["messages"]]
+                [message["role"] for message in item["payload"]["input"]]
                 == ["system", "user"]
                 for item in server.requests
             )
         )
+        self.assertTrue(
+            all(
+                item["payload"]["reasoning"] == {"effort": "medium"}
+                for item in server.requests
+            )
+        )
+        self.assertTrue(
+            all(
+                item["payload"]["text"] == {"format": {"type": "json_object"}}
+                for item in server.requests
+            )
+        )
         candidate_payload = json.loads(
-            server.requests[1]["payload"]["messages"][1]["content"]
+            server.requests[1]["payload"]["input"][1]["content"]
         )
         self.assertEqual(
             candidate_payload["knowledge_catalog"][0]["answer"],
             "仅介绍另一项检查",
         )
+
+
+class RetrievalModeTests(unittest.TestCase):
+    @staticmethod
+    def _issue() -> GroupedIssue:
+        return GroupedIssue(
+            issue_id="issue-1",
+            source_rows=(source_row(0, "如何预约挂号"),),
+            disposition=IssueDisposition.HIGH_FREQUENCY,
+            standard_question="如何预约挂号？",
+            category="门诊服务",
+            reason="",
+            manual_confirmation_point="",
+            merged_inquiry_count=Decimal("1"),
+            original_question_count=1,
+            first_seen_order=0,
+            frequency_rank=1,
+        )
+
+    @staticmethod
+    def _knowledge() -> tuple[KnowledgeBaseItem, ...]:
+        return (
+            KnowledgeBaseItem(2, 0, "停车收费", "停车按小时收费"),
+            KnowledgeBaseItem(3, 1, "预约挂号", "请通过微信公众号预约挂号"),
+        )
+
+    @staticmethod
+    def _score(order: int) -> dict:
+        return {
+            "candidates": [
+                {
+                    "knowledge_source_order": order,
+                    "intent_score": 30,
+                    "answer_score": 40,
+                    "condition_score": 20,
+                    "category_score": 10,
+                    "answer_summary": "可回答",
+                    "reason": "完全匹配",
+                    "suggested_action": "",
+                    "confirmation_point": "",
+                }
+            ]
+        }
+
+    def test_shadow_mode_keeps_legacy_result_and_call_pattern(self) -> None:
+        client = SequenceJSONClient([{"candidate_orders": [0]}, self._score(0)])
+        settings = UnknownIssueAISettings(
+            base_url="https://example.test/v1",
+            api_key="secret",
+            username="user",
+            model="model",
+            retrieval_mode="shadow",
+        )
+        result = OpenAIUnknownIssueAIProvider(settings, client=client).score_knowledge_matches(
+            self._issue(), self._knowledge()
+        )
+        self.assertEqual(result[0].knowledge_source_order, 0)
+        self.assertEqual(
+            [call["stage"] for call in client.calls],
+            ["知识库匹配-候选检索", "知识库匹配-候选评分"],
+        )
+
+    def test_legacy_mode_keeps_existing_gpt_catalog_retrieval(self) -> None:
+        client = SequenceJSONClient([{"candidate_orders": [0]}, self._score(0)])
+        settings = UnknownIssueAISettings(
+            base_url="https://example.test/v1",
+            api_key="secret",
+            username="user",
+            model="model",
+            retrieval_mode="legacy_gpt_catalog",
+        )
+        OpenAIUnknownIssueAIProvider(settings, client=client).score_knowledge_matches(
+            self._issue(), self._knowledge()
+        )
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(client.calls[0]["stage"], "知识库匹配-候选检索")
+
+    def test_local_mode_skips_gpt_retrieval_but_keeps_gpt_scoring(self) -> None:
+        client = SequenceJSONClient([self._score(1)])
+        settings = UnknownIssueAISettings(
+            base_url="https://example.test/v1",
+            api_key="secret",
+            username="user",
+            model="model",
+            retrieval_mode="local_hybrid",
+        )
+        result = OpenAIUnknownIssueAIProvider(settings, client=client).score_knowledge_matches(
+            self._issue(), self._knowledge()
+        )
+        self.assertEqual(result[0].knowledge_source_order, 1)
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(client.calls[0]["stage"], "知识库匹配-候选评分")
+        self.assertEqual(len(client.calls[0]["user_payload"]["knowledge_candidates"]), 2)
+
+    def test_responses_usage_is_extracted_as_counts_only(self) -> None:
+        self.assertEqual(
+            _extract_responses_usage(
+                {"usage": {"input_tokens": 123, "output_tokens": 45}}
+            ),
+            (123, 45),
+        )
+        self.assertEqual(_extract_responses_usage({}), (None, None))
+
+    def test_usage_log_has_counts_without_request_content_or_api_key(self) -> None:
+        response = {
+            "status": "OK",
+            "__usage__": {"input_tokens": 12, "output_tokens": 3},
+        }
+        with FakeOpenAIServer([response]) as server:
+            settings = UnknownIssueAISettings(
+                base_url=server.base_url,
+                api_key="super-secret-value",
+                username="test-user",
+                model="test-model",
+            )
+            with self.assertLogs("uvicorn.error", level="INFO") as captured:
+                OpenAICompatibleChatClient(settings).complete_json(
+                    system_prompt="private-system-prompt",
+                    user_payload={"patient": "private-question"},
+                    stage="usage-test",
+                    input_count=1,
+                )
+        log_text = "\n".join(captured.output)
+        self.assertIn("usage.input_tokens=12", log_text)
+        self.assertIn("usage.output_tokens=3", log_text)
+        self.assertNotIn("super-secret-value", log_text)
+        self.assertNotIn("private-system-prompt", log_text)
+        self.assertNotIn("private-question", log_text)
 
 
 if __name__ == "__main__":

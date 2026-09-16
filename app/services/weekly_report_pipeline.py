@@ -29,6 +29,7 @@ from app.services.report_data_builder import (
     ReportDataBuildResult,
     write_report_data,
 )
+from app.services.excel_compat import UNSUPPORTED_EXCEL_MESSAGE, is_supported_excel
 from app.services.report_html_generator import (
     DEFAULT_TEMPLATE_PATH,
     ReportHtmlGenerationError,
@@ -98,8 +99,8 @@ def _require_xlsx(source: str | Path | None, *, label: str, raw_input: bool) -> 
     path = Path(source)
     if not path.is_file():
         raise error_type(f"缺少{label}：{path}。")
-    if path.suffix.lower() != ".xlsx":
-        raise error_type(f"{label}格式不正确，当前仅支持.xlsx文件。")
+    if not is_supported_excel(path):
+        raise error_type(f"{label}格式不正确，{UNSUPPORTED_EXCEL_MESSAGE}")
     return path
 
 

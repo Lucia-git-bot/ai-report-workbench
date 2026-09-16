@@ -12,9 +12,10 @@ APP_JS = PROJECT_ROOT / "app" / "static" / "app.js"
 class ReportCycleFrontendTests(unittest.TestCase):
     def test_cleaning_navigation_precedes_existing_modules(self) -> None:
         page = INDEX_HTML.read_text(encoding="utf-8")
+        config = (PROJECT_ROOT / "app" / "static" / "customer-config.js").read_text(encoding="utf-8")
         positions = [
-            page.index(f'data-view="{name}"')
-            for name in ("data-cleaning", "hot-intent", "unknown-question", "weekly-report")
+            config.index(f'route: "{name}"')
+            for name in ("data-cleaning", "hot-intent", "unknown-issue", "weekly-report")
         ]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('id="view-data-cleaning"', page)

@@ -16,9 +16,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Protocol, Sequence
 
-from openpyxl import load_workbook
-from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.worksheet import Worksheet
+
+from app.services.excel_compat import ExcelCompatibilityError, load_excel_workbook
 
 
 UNKNOWN_SHEET_KEYWORDS = ("未知问题", "export-unknown-issue")
@@ -328,15 +328,9 @@ def _parse_inquiry_count(value: object, *, file_label: str, excel_row: int) -> D
 def _open_workbook(path: str | Path):
     file_path = Path(path)
     try:
-        return load_workbook(file_path, read_only=True, data_only=True)
-    except (InvalidFileException, OSError, ValueError, KeyError) as exc:
-        raise WorkbookReadError(
-            f"无法读取Excel文件“{file_path.name}”，请确认文件存在、未损坏且为有效的.xlsx文件。"
-        ) from exc
-    except Exception as exc:
-        raise WorkbookReadError(
-            f"无法读取Excel文件“{file_path.name}”，请确认文件存在、未损坏且为有效的.xlsx文件。"
-        ) from exc
+        return load_excel_workbook(file_path, read_only=True, data_only=True)
+    except ExcelCompatibilityError as exc:
+        raise WorkbookReadError(str(exc)) from exc
 
 
 def _headers(sheet: Worksheet) -> list[object]:

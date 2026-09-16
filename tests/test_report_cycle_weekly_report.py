@@ -4,7 +4,7 @@ import copy
 import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from app.services.report_cycle_cleaner import initialize_history_cycle
@@ -51,7 +51,7 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
         if confirm:
             self.store.confirm_hot_intent(self.client, self.start, self.end)
 
-    def _save_unknown(self, *, confirm: bool = True, questions=None) -> None:
+    def _save_unknown(self, *, confirm: bool = True, questions=None, knowledge=None) -> None:
         final = list(self.expected["newQuestions"] if questions is None else questions)
         candidates = [
             {
@@ -70,6 +70,8 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
         reviews = [
             {
                 "issueId": item["issueId"],
+                "sourceType": "ai_candidate",
+                "sourceId": item["issueId"],
                 "questionText": item["standardQuestion"],
                 "retained": True,
                 "category": "",
@@ -84,7 +86,9 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
             "unknownIssues": {
                 "source": {"sheetName": "历史", "inquiryCountTotal": 0, "emptyQuestionRows": [], "rows": []},
                 "knowledgeBase": {"sheetName": "历史", "questionField": "意图名称", "answerField": "回复答案", "items": []},
-                "knowledgeBaseReportData": copy.deepcopy(self.expected["knowledgeBase"]),
+                "knowledgeBaseReportData": copy.deepcopy(
+                    self.expected["knowledgeBase"] if knowledge is None else knowledge
+                ),
                 "classification": {
                     "allGroups": [
                         {"issueId": item["issueId"]} for item in candidates
@@ -151,6 +155,26 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
         with self.assertRaisesRegex(CycleWeeklyReportError, "未知问题确认仍待人工审核"):
             build_report_data_from_cycle(self.client, self.start, self.end, store=self.store)
 
+    def test_reopened_unknown_issue_blocks_weekly_report_until_reconfirmed(self) -> None:
+        self._ready(questions=["如何办理转院？"])
+        self.store.reopen_unknown_issue_for_edit(self.client, self.start, self.end)
+        with self.assertRaisesRegex(CycleWeeklyReportError, "未知问题确认仍待人工审核"):
+            build_report_data_from_cycle(self.client, self.start, self.end, store=self.store)
+
+    def test_reconfirmed_unknown_issue_supplies_edited_text_to_weekly_report(self) -> None:
+        self._ready(questions=["如何办理转院？"])
+        self.store.reopen_unknown_issue_for_edit(self.client, self.start, self.end)
+        self.store.update_final_new_questions(
+            self.client, self.start, self.end,
+            [{"issueId": "issue-1", "sourceType": "ai_candidate", "sourceId": "issue-1",
+              "questionText": "转院怎么办理？", "retained": True}],
+        )
+        self.store.confirm_unknown_issue(self.client, self.start, self.end)
+        report_data = build_report_data_from_cycle(
+            self.client, self.start, self.end, store=self.store
+        )
+        self.assertEqual(report_data["newQuestions"], ["转院怎么办理？"])
+
     def test_empty_final_questions_generate_normally(self) -> None:
         self._ready(questions=[])
         actual = build_report_data_from_cycle(self.client, self.start, self.end, store=self.store)
@@ -160,6 +184,8 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
         self._ready(questions=["人工确认问题A", "人工确认问题B"])
         actual = build_report_data_from_cycle(self.client, self.start, self.end, store=self.store)
         self.assertEqual(actual["newQuestions"], ["人工确认问题A", "人工确认问题B"])
+        stored = self.store.load_unknown_issue(self.client, self.start, self.end)
+        self.assertTrue(all("sourceType" in item for item in stored.data["unknownIssues"]["finalNewQuestions"]))
 
     def test_history_and_monthly_data_come_from_cleaned_data(self) -> None:
         self._ready()
@@ -168,10 +194,55 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
         self.assertEqual(actual["callOverview"]["weekOverWeek"], business["callOverview"]["weekOverWeek"])
         self.assertEqual(actual["aiAutoResolution"]["monthlyTrend"], business["aiAutoResolution"]["monthlyTrend"])
 
+    def test_old_confirmed_cycle_backfills_previous_satisfaction_without_recleaning(self) -> None:
+        previous_report = copy.deepcopy(self.expected)
+        previous_start = self.start - timedelta(days=7)
+        previous_end = self.end - timedelta(days=7)
+        previous_report["basicInfo"]["reportPeriod"] = {
+            "startDate": previous_start.isoformat(),
+            "endDate": previous_end.isoformat(),
+            "displayText": f"{previous_start:%Y.%m.%d}—{previous_end:%Y.%m.%d}",
+        }
+        previous_report["satisfaction"] = {"responseCount": 1, "positiveCount": 1}
+        initialize_history_cycle(previous_report, store=self.store)
+        self._ready()
+
+        result = generate_weekly_report_from_cycle(
+            self.client, self.start, self.end, self.root / "satisfaction.html", store=self.store
+        )
+
+        satisfaction = result.report_data["satisfaction"]
+        self.assertEqual(satisfaction["responseCount"], self.expected["satisfaction"]["responseCount"])
+        self.assertEqual(satisfaction["positiveCount"], self.expected["satisfaction"]["positiveCount"])
+        self.assertEqual(satisfaction["previousResponseCount"], 1)
+        self.assertEqual(satisfaction["previousPositiveCount"], 1)
+        self.assertEqual(satisfaction["previousPositiveRate"], 1.0)
+        html_satisfaction = result.html_result.template_view_data["serviceDuration"]["satisfaction"]
+        self.assertEqual(html_satisfaction["previousReviews"], 1)
+        self.assertEqual(html_satisfaction["previousPositive"], 1)
+
     def test_knowledge_base_comes_from_unknown_issue_cycle_artifact(self) -> None:
         self._ready()
         actual = build_report_data_from_cycle(self.client, self.start, self.end, store=self.store)
         self.assertEqual(actual["knowledgeBase"], self.expected["knowledgeBase"])
+
+    def test_canonical_report_data_preserves_knowledge_change_flags(self) -> None:
+        knowledge = copy.deepcopy(self.expected["knowledgeBase"])
+        knowledge["items"][0]["isNew"] = True
+        knowledge["items"][0]["isAdjusted"] = True
+        knowledge["newEntryCount"] = 1
+        knowledge["adjustedEntryCount"] = 1
+        self._save_hot()
+        self._save_unknown(knowledge=knowledge)
+
+        actual = build_report_data_from_cycle(
+            self.client, self.start, self.end, store=self.store
+        )
+
+        self.assertTrue(actual["knowledgeBase"]["items"][0]["isNew"])
+        self.assertTrue(actual["knowledgeBase"]["items"][0]["isAdjusted"])
+        self.assertEqual(actual["knowledgeBase"]["newEntryCount"], 1)
+        self.assertEqual(actual["knowledgeBase"]["adjustedEntryCount"], 1)
 
 
 if __name__ == "__main__":

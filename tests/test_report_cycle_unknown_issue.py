@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import tempfile
 import unittest
 from datetime import date
@@ -16,6 +17,7 @@ from app.services.report_cycle_store import (
 from app.services.report_cycle_unknown_issue import (
     confirm_unknown_issue,
     load_unknown_issue,
+    reopen_unknown_issue_for_edit,
     save_unknown_issue_draft,
     update_final_new_questions,
 )
@@ -95,6 +97,20 @@ class ReportCycleUnknownIssueTests(unittest.TestCase):
             (self.store.cycle_directory(CLIENT, START, END) / UNKNOWN_ISSUE_DATA_FILENAME).is_file()
         )
 
+    def test_change_marker_flags_are_saved_in_unknown_issue_artifact(self) -> None:
+        create_knowledge_workbook(
+            self.knowledge,
+            headers=["意图名称", "回复答案", "变更标记"],
+            rows=[["FAQ", "答案", "9.14新增、答案调整"]],
+        )
+
+        knowledge = self._save().data["unknownIssues"]["knowledgeBaseReportData"]
+
+        self.assertEqual(knowledge["newEntryCount"], 1)
+        self.assertEqual(knowledge["adjustedEntryCount"], 1)
+        self.assertTrue(knowledge["items"][0]["isNew"])
+        self.assertTrue(knowledge["items"][0]["isAdjusted"])
+
     def test_complete_evidence_and_match_details_are_preserved(self) -> None:
         unknown = self._save().data["unknownIssues"]
         source = unknown["source"]["rows"][0]
@@ -125,6 +141,60 @@ class ReportCycleUnknownIssueTests(unittest.TestCase):
         self.assertEqual(reviewed.data["unknownIssues"]["finalNewQuestions"], [])
         self.assertFalse(reviewed.data["unknownIssues"]["candidateReviews"][0]["retained"])
 
+    def test_three_sources_are_saved_in_one_final_question_list(self) -> None:
+        self._save()
+        candidate = self.analysis.final_new_faq_candidates[0].match.issue
+        manual = self.analysis.manual_review[0].issue
+        reviewed = update_final_new_questions(
+            CLIENT, START, END,
+            [
+                {"issueId": candidate.issue_id, "sourceType": "ai_candidate", "sourceId": candidate.issue_id,
+                 "questionText": "AI候选问题", "retained": True},
+                {"issueId": manual.issue_id, "sourceType": "manual_confirm", "sourceId": manual.issue_id,
+                 "questionText": "部分匹配人工加入问题", "retained": True},
+                {"issueId": "manual-add-1", "sourceType": "manual_add", "sourceId": "manual-add-1",
+                 "questionText": "人工自定义问题", "retained": True},
+            ],
+            store=self.store,
+        )
+        final = reviewed.data["unknownIssues"]["finalNewQuestions"]
+        self.assertEqual([item["sourceType"] for item in final], [
+            "ai_candidate", "manual_confirm", "manual_add",
+        ])
+        self.assertEqual([item["questionText"] for item in final], [
+            "AI候选问题", "部分匹配人工加入问题", "人工自定义问题",
+        ])
+        self.assertEqual(final[1]["sourceId"], manual.issue_id)
+
+    def test_duplicate_final_question_text_is_rejected(self) -> None:
+        self._save()
+        candidate = self.analysis.final_new_faq_candidates[0].match.issue
+        manual = self.analysis.manual_review[0].issue
+        with self.assertRaisesRegex(ReportCycleIntegrityError, "完全相同"):
+            update_final_new_questions(
+                CLIENT, START, END,
+                [
+                    {"issueId": candidate.issue_id, "questionText": "重复问题", "retained": True},
+                    {"issueId": manual.issue_id, "sourceType": "manual_confirm", "sourceId": manual.issue_id,
+                     "questionText": "重复问题", "retained": True},
+                ],
+                store=self.store,
+            )
+
+    def test_manual_source_must_reference_saved_analysis_item(self) -> None:
+        self._save()
+        candidate = self.analysis.final_new_faq_candidates[0].match.issue
+        with self.assertRaisesRegex(ReportCycleIntegrityError, "无效的部分匹配项"):
+            update_final_new_questions(
+                CLIENT, START, END,
+                [
+                    {"issueId": candidate.issue_id, "questionText": "候选", "retained": False},
+                    {"issueId": "missing", "sourceType": "manual_confirm", "sourceId": "missing",
+                     "questionText": "错误来源", "retained": True},
+                ],
+                store=self.store,
+            )
+
     def test_draft_requires_human_review_before_confirmation(self) -> None:
         self._save()
         with self.assertRaisesRegex(ReportCycleIntegrityError, "人工筛选"):
@@ -138,6 +208,64 @@ class ReportCycleUnknownIssueTests(unittest.TestCase):
         self.assertEqual(confirmed.status, "confirmed")
         self.assertEqual(reloaded.data, confirmed.data)
         self.assertIsNotNone(confirmed.metadata["confirmedAt"])
+
+    def test_confirmed_result_can_return_to_draft_for_editing(self) -> None:
+        self._save()
+        self._review(question="确认时的问题")
+        confirmed = confirm_unknown_issue(CLIENT, START, END, store=self.store)
+        reopened = reopen_unknown_issue_for_edit(CLIENT, START, END, store=self.store)
+        self.assertEqual(confirmed.status, "confirmed")
+        self.assertEqual(reopened.status, "draft")
+        self.assertIsNone(reopened.metadata["confirmedAt"])
+
+    def test_reopening_preserves_analysis_and_final_questions(self) -> None:
+        self._save()
+        self._review(question="已确认的最终问题")
+        confirmed = confirm_unknown_issue(CLIENT, START, END, store=self.store)
+        before = copy.deepcopy(confirmed.data)
+        reopened = reopen_unknown_issue_for_edit(CLIENT, START, END, store=self.store)
+        self.assertEqual(reopened.data, before)
+        self.assertEqual(
+            reopened.data["unknownIssues"]["finalNewQuestions"][0]["questionText"],
+            "已确认的最终问题",
+        )
+
+    def test_reediting_three_sources_only_changes_final_text_and_decision(self) -> None:
+        self._save()
+        candidate = self.analysis.final_new_faq_candidates[0].match.issue
+        manual = self.analysis.manual_review[0].issue
+        initial = [
+            {"issueId": candidate.issue_id, "sourceType": "ai_candidate", "sourceId": candidate.issue_id,
+             "questionText": "AI原文本", "retained": True},
+            {"issueId": manual.issue_id, "sourceType": "manual_confirm", "sourceId": manual.issue_id,
+             "questionText": "部分匹配原文本", "retained": True},
+            {"issueId": "manual-add-edit", "sourceType": "manual_add", "sourceId": "manual-add-edit",
+             "questionText": "自定义原文本", "retained": True},
+        ]
+        reviewed = update_final_new_questions(CLIENT, START, END, initial, store=self.store)
+        audit_before = [
+            {key: item[key] for key in ("issueId", "sourceType", "sourceId", "category", "sourceStandardQuestion")}
+            for item in reviewed.data["unknownIssues"]["candidateReviews"]
+        ]
+        confirm_unknown_issue(CLIENT, START, END, store=self.store)
+        reopen_unknown_issue_for_edit(CLIENT, START, END, store=self.store)
+        edited = update_final_new_questions(
+            CLIENT, START, END,
+            [{**item, "questionText": f"修改后-{index}"} for index, item in enumerate(initial, start=1)],
+            store=self.store,
+        )
+        reviews = edited.data["unknownIssues"]["candidateReviews"]
+        audit_after = [
+            {key: item[key] for key in ("issueId", "sourceType", "sourceId", "category", "sourceStandardQuestion")}
+            for item in reviews
+        ]
+        self.assertEqual(audit_after, audit_before)
+        self.assertEqual([item["questionText"] for item in reviews], ["修改后-1", "修改后-2", "修改后-3"])
+
+    def test_draft_result_cannot_be_reopened_again(self) -> None:
+        self._save()
+        with self.assertRaisesRegex(ReportCycleIntegrityError, "只有已确认"):
+            reopen_unknown_issue_for_edit(CLIENT, START, END, store=self.store)
 
     def test_reanalysis_clears_old_human_result_and_confirmation(self) -> None:
         self._save()

@@ -25,11 +25,9 @@ python -m venv .venv
 start.bat
 ```
 
-脚本会启动服务并自动打开 <http://127.0.0.1:8000/#hot-intent>。启动窗口需要保持打开，关闭窗口即停止服务。
+脚本会启动服务并自动打开 <http://127.0.0.1:8001/#home>。启动窗口需要保持打开，关闭窗口即停止服务。
 
-PowerShell 用户也可以执行 `.\start.ps1`，两种入口使用同一个 Python 启动器。
-
-如需像普通软件一样从桌面启动，请将项目根目录的 `AI报告工作台.bat` 复制到桌面。以后双击桌面上的该文件即可：如果服务尚未运行，会最小化启动服务并等待就绪；如果服务已经运行，则直接打开网页。
+PowerShell 用户也可以执行 `.\start.ps1`，两种入口使用同一个 Python 启动器。当前不再提供旧的 `AI报告工作台.bat` 桌面包装器；如后续需要桌面入口，应基于现有 `start.bat` 和8001端口单独重建。
 
 如果系统没有 `python` 命令，请将第一行替换为本机 Python 3.11+ 的完整路径。
 
@@ -60,41 +58,41 @@ PowerShell 用户也可以执行 `.\start.ps1`，两种入口使用同一个 Pyt
 
 当前MVP在没有配置API Key时，会自动使用已经通过历史验收的本地Demo回放，因此可以直接用同仁医院历史样例完成上传、分析、展示和Excel下载流程。
 
-本地Demo只用于当前历史样例演示，不代表对任意新数据进行了真实语义分析。配置公司AI网关的API Key、UserName和模型后，系统会自动切换到真实公司AI Provider，通过标准OpenAI Chat Completions协议调用 `POST /chat/completions`，无需修改处理器或网页。
+本地Demo只用于当前历史样例演示，不代表对任意新数据进行了真实语义分析。设置LiteLLM网关API Key后，系统会自动切换到真实AI Provider，通过Responses API调用 `POST /responses`，无需修改处理器或网页。
 
-自动模式的选择顺序为：显式自定义Provider、已配置的OpenAI兼容API、本地Demo。即使机器上残留了历史回放路径，只要API配置完整，仍会优先运行真实AI。
+自动模式的选择顺序为：显式自定义Provider、已配置的LiteLLM Responses API、本地Demo。即使机器上残留了历史回放路径，只要API配置完整，仍会优先运行真实AI。
 
 ### 方式一：配置文件
 
-首次使用真实AI时，由用户本人在本机将 `config/ai.example.json` 复制为
-`config/ai.json`，然后手动填写以下四项：
+`config/ai.json` 只保存非敏感Provider参数，API Key不得写入该文件：
 
 ```json
 {
   "unknown_issue": {
-    "base_url": "https://azure_openai.vocustcorp.com/openai/v1",
-    "api_key": "<YOUR_LOCAL_API_KEY>",
-    "username": "<YOUR_COMPANY_USERNAME>",
-    "model": "gpt-5.6-luna"
+    "provider": "litellm",
+    "base_url": "https://litellm-ai.cemsmart.com/v1",
+    "model": "gpt-5.6-sol",
+    "wire_api": "responses",
+    "reasoning_effort": "medium",
+    "http_headers": { "UserName": "lushuqin" }
   }
 }
 ```
 
-`config/ai.json` 已加入 `.gitignore`，不会作为项目文件提交，也不会由网页静态目录提供访问。请勿将真实凭证写入README、源码或前端文件。配置保存后无需再打开PowerShell设置环境变量；关闭旧服务，再双击 `AI报告工作台.bat` 即可自动读取本地配置并启动。
+`config/ai.json` 已加入 `.gitignore`，不会作为项目文件提交，也不会由网页静态目录提供访问。真实API Key只能通过 `LITELLM_API_KEY` 环境变量提供。
 
 ### 方式二：环境变量
 
 ```powershell
-$env:COMPANY_AI_BASE_URL = "https://azure_openai.vocustcorp.com/openai/v1"
-$env:COMPANY_AI_API_KEY = "你的API Key"
-$env:COMPANY_AI_USERNAME = "你的公司UserName"
-$env:COMPANY_AI_MODEL = "gpt-5.6-luna"
+$env:LITELLM_API_KEY = "你的API Key"
 $env:UNKNOWN_ISSUE_AI_MODE = "auto"
 ```
 
-推荐日常使用本地配置文件；环境变量适合临时覆盖或部署场景。统一支持以上四个 `COMPANY_AI_*` 环境变量。为兼容原有部署，仍可读取 `UNKNOWN_ISSUE_AI_BASE_URL`、`UNKNOWN_ISSUE_AI_API_KEY`、`UNKNOWN_ISSUE_AI_USERNAME`、`UNKNOWN_ISSUE_AI_MODEL`，以及通用的 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_USERNAME`、`OPENAI_MODEL`。配置值优先级为环境变量、本地 `config/ai.json`、Demo Provider。修改配置后必须停止旧服务并重新运行 `start.bat` 或双击 `AI报告工作台.bat`。
+非敏感参数可用 `LITELLM_BASE_URL`、`LITELLM_MODEL`、`LITELLM_USERNAME`、`LITELLM_REASONING_EFFORT` 临时覆盖本地配置。旧 `COMPANY_AI_*`、`UNKNOWN_ISSUE_AI_*` 和 `OPENAI_*` 接口参数不再覆盖LiteLLM配置。修改配置后必须停止旧服务并重新运行 `start.bat`。
 
-真实公司AI模式默认使用 `https://azure_openai.vocustcorp.com/openai/v1/chat/completions`，默认模型为 `gpt-5.6-luna`，也可将 `COMPANY_AI_MODEL` 设置为 `gpt-5.6-sol` 或 `gpt-5.6-terra`。启动日志会明确显示 `AI Provider: real company AI provider`；未配置API Key时显示 `AI Provider: demo provider`。
+真实AI模式使用 `https://litellm-ai.cemsmart.com/v1/responses`，默认模型为 `gpt-5.6-sol`，reasoning effort为 `medium`，并发送 `UserName: lushuqin`。启动日志会明确显示 `AI Provider: LiteLLM Responses provider`；未配置API Key时显示Demo Provider。
+
+知识库本地候选召回 `local_hybrid` 当前仍以 `shadow` 模式运行：正式业务结果继续使用Legacy候选检索链路，本地Top30候选只用于对照审计，不会替换正式结果。真实端到端A/B验证尚未完成，确认前不得将默认模式切换为 `local_hybrid`。
 
 如已有自定义 Provider，仍可使用：
 
@@ -122,7 +120,7 @@ $env:UNKNOWN_ISSUE_AI_MODE = "auto"
 
 未配置API Key时不会报错，默认进入本地Demo模式。若配置文件损坏、模型名称缺失或真实AI服务请求失败，页面仍会显示对应的可理解错误提示。
 
-验证持久化配置时，请先关闭设置过临时环境变量的PowerShell窗口及旧服务，再直接双击 `AI报告工作台.bat`。启动窗口应显示 `AI Provider: real company AI provider (model=...)`；日志只显示模型名称，不显示API Key或UserName。
+验证真实配置时，可先运行 `.\.venv\Scripts\python.exe scripts\test_ai_connection.py`。启动窗口应显示 `AI Provider: LiteLLM Responses provider (model=...)`；日志只显示模型名称，不显示API Key或UserName。
 
 ## 目录
 

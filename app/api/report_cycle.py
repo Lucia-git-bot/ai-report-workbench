@@ -27,6 +27,7 @@ from app.services.report_cycle_store import (
     ReportCycleStore,
     ReportCycleStoreError,
 )
+from app.services.excel_compat import UNSUPPORTED_EXCEL_MESSAGE, is_supported_excel
 
 
 router = APIRouter(prefix="/report-cycle", tags=["report-cycle"])
@@ -55,8 +56,8 @@ def _request_error(code: str, message: str, status_code: int = 400) -> HTTPExcep
 def _validate_upload(upload: UploadFile | None, label: str) -> UploadFile:
     if upload is None or not upload.filename:
         raise UploadRequestError(f"请上传{label}。")
-    if Path(upload.filename).suffix.lower() != ".xlsx":
-        raise UploadRequestError(f"{label}格式不正确，当前仅支持.xlsx文件。")
+    if not is_supported_excel(upload.filename):
+        raise UploadRequestError(f"{label}格式不正确，{UNSUPPORTED_EXCEL_MESSAGE}")
     return upload
 
 

@@ -1,20 +1,33 @@
+import {
+  CUSTOMER_CONFIGS,
+  REPORT_TYPE_LABELS,
+  WORKBENCH_MODULES,
+  customerById,
+  featuresFor,
+  supportedReportTypes,
+} from "./customer-config.js";
+
 const viewMeta = {
-  "data-cleaning": {
-    title: "数据清洗",
+  home: {
+    title: "首页",
   },
-  "hot-intent": {
-    title: "热门意图分析",
-  },
-  "unknown-question": {
-    title: "未知问题分析",
-    description: "聚合无法回答或未被识别的问题，帮助发现知识盲区。",
-    icon: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.8 9a2.4 2.4 0 0 1 4.65.82c0 1.64-2.45 1.94-2.45 3.68M12 17h.01"/></svg>',
-  },
-  "weekly-report": {
-    title: "周报生成",
-    description: "汇总周期内的核心指标与变化，形成标准化分析周报。",
-    icon: '<svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg>',
-  },
+  ...Object.fromEntries(WORKBENCH_MODULES.map((module) => [module.route, {
+    title: module.title,
+    view: module.view,
+  }])),
+};
+
+const viewFeatures = Object.freeze(Object.fromEntries(
+  WORKBENCH_MODULES.map((module) => [module.route, [module.feature]]),
+));
+const legacyViewRoutes = Object.freeze({
+  "unknown-question": "unknown-issue",
+});
+
+const workspaceState = {
+  customerId: CUSTOMER_CONFIGS[0].id,
+  reportType: null,
+  features: new Set(),
 };
 
 const CHECK_ICON = '<svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg>';
@@ -33,10 +46,12 @@ const CLEAN_REQUIRED_FILES = [
   ["aiStatistics", "本期AI统计详情"],
 ];
 const state = {
+  contextKey: null,
   current: null,
   previous: null,
   cycles: [],
   selectedCycle: null,
+  periodKey: "",
   cyclesLoaded: false,
   hotIntentStatus: "missing",
   confirmedAt: null,
@@ -63,6 +78,7 @@ const unknownState = {
   downloadUrl: null,
   downloadName: null,
   isAnalyzing: false,
+  isEditingConfirmed: false,
 };
 
 const reportState = {
@@ -102,9 +118,10 @@ const cleaningState = {
 const modal = document.querySelector("#requirements-modal");
 const toast = document.querySelector("#toast");
 const sidebar = document.querySelector("#sidebar");
-const startDate = document.querySelector("#start-date");
-const endDate = document.querySelector("#end-date");
+const homeCustomerSelect = document.querySelector("#home-customer-select");
+const homeReportTypeSelect = document.querySelector("#home-report-type-select");
 const hotIntentCycleSelect = document.querySelector("#hot-intent-cycle-select");
+const hotIntentPeriodKey = document.querySelector("#hot-intent-period-key");
 const hotIntentConfirmButton = document.querySelector("#hot-intent-confirm-button");
 const analyzeButton = document.querySelector("#analyze-button");
 const downloadButton = document.querySelector("#download-button");
@@ -115,6 +132,7 @@ const unknownAnalyzeButton = document.querySelector("#unknown-analyze-button");
 const unknownDownloadButton = document.querySelector("#unknown-download-button");
 const unknownCycleSelect = document.querySelector("#unknown-cycle-select");
 const unknownConfirmButton = document.querySelector("#unknown-confirm-button");
+const unknownEditButton = document.querySelector("#unknown-edit-button");
 const unknownAddCustomButton = document.querySelector("#unknown-add-custom-button");
 const unknownAnalysisError = document.querySelector("#unknown-analysis-error");
 const unknownResultPlaceholder = document.querySelector("#unknown-result-placeholder");
@@ -142,23 +160,32 @@ let toastTimer;
 let modalOpener = null;
 
 function navigate(viewName) {
-  const safeView = viewMeta[viewName] ? viewName : "data-cleaning";
+  const normalizedView = legacyViewRoutes[viewName] || viewName;
+  const requestedView = viewMeta[normalizedView] ? normalizedView : "home";
+  const safeView = isViewAvailable(requestedView) ? requestedView : "home";
   const meta = viewMeta[safeView];
-  const isDataCleaning = safeView === "data-cleaning";
-  const isHotIntent = safeView === "hot-intent";
-  const isUnknownQuestion = safeView === "unknown-question";
-  const isWeeklyReport = safeView === "weekly-report";
+  const renderedView = meta.view || safeView;
+  const isHome = safeView === "home";
+  const isDataCleaning = renderedView === "data-cleaning";
+  const isHotIntent = renderedView === "hot-intent";
+  const isUnknownQuestion = renderedView === "unknown-question";
+  const isWeeklyReport = renderedView === "weekly-report";
 
   document.querySelectorAll(".nav-item").forEach((item) => {
     item.classList.toggle("active", item.dataset.view === safeView);
   });
+  document.querySelector("#view-home").classList.toggle("active", isHome);
   document.querySelector("#view-data-cleaning").classList.toggle("active", isDataCleaning);
   document.querySelector("#view-hot-intent").classList.toggle("active", isHotIntent);
   document.querySelector("#view-unknown-question").classList.toggle("active", isUnknownQuestion);
   document.querySelector("#view-weekly-report").classList.toggle("active", isWeeklyReport);
   document.querySelector("#breadcrumb-current").textContent = meta.title;
   document.querySelector("#help-button").hidden = !isHotIntent;
-  if (isHotIntent && !state.cyclesLoaded) loadHotIntentCycles();
+  if (isHotIntent) {
+    configureHotIntentMode();
+    if (!isMultiClientMonthlyMode()) loadHotIntentCycles();
+    else if (isMonthlyCycleMode() && state.periodKey) loadSelectedMonthlyHotIntentResult();
+  }
   if (isUnknownQuestion) loadUnknownCycles();
   if (isWeeklyReport) loadReportCycles();
 
@@ -167,6 +194,129 @@ function navigate(viewName) {
   }
   sidebar.classList.remove("open");
   document.querySelector("#mobile-menu").setAttribute("aria-expanded", "false");
+}
+
+function isViewAvailable(viewName) {
+  const normalizedView = legacyViewRoutes[viewName] || viewName;
+  if (normalizedView === "home") return true;
+  const requiredFeatures = viewFeatures[normalizedView] || [];
+  return requiredFeatures.some((feature) => workspaceState.features.has(feature));
+}
+
+function renderModuleEntrypoints() {
+  const navigation = document.querySelector("#module-navigation");
+  const homeGrid = document.querySelector("#home-feature-grid");
+  navigation.replaceChildren();
+  homeGrid.replaceChildren();
+
+  WORKBENCH_MODULES.forEach((module) => {
+    const navButton = document.createElement("button");
+    navButton.className = "nav-item";
+    navButton.type = "button";
+    navButton.dataset.view = module.route;
+    navButton.dataset.feature = module.feature;
+    navButton.hidden = true;
+    navButton.innerHTML = `<span class="nav-icon">${module.icon}</span><span>${module.title}</span><span class="nav-indicator"></span>`;
+    navigation.appendChild(navButton);
+
+    const homeButton = document.createElement("button");
+    homeButton.className = "home-feature-card";
+    homeButton.type = "button";
+    homeButton.dataset.homeView = module.route;
+    homeButton.dataset.feature = module.feature;
+    homeButton.hidden = true;
+    homeButton.innerHTML = `<span class="home-feature-icon">${module.icon}</span><span><b>${module.title}</b><small>${module.description}</small></span><svg class="home-feature-arrow" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>`;
+    homeGrid.appendChild(homeButton);
+  });
+}
+
+function isMultiClientMonthlyMode() {
+  return workspaceState.reportType === "monthly"
+    && workspaceState.features.has("hot_intent");
+}
+
+function isMonthlyCycleMode() {
+  return workspaceState.customerId === "kongtong"
+    && workspaceState.reportType === "monthly";
+}
+
+function configureHotIntentMode() {
+  const monthly = isMultiClientMonthlyMode();
+  const contextKey = `${workspaceState.customerId}:${workspaceState.reportType}`;
+  if (state.contextKey !== contextKey) {
+    state.contextKey = contextKey;
+    state.current = null;
+    state.previous = null;
+    state.periodKey = "";
+    hotIntentPeriodKey.value = "";
+    document.querySelectorAll("#view-hot-intent .dropzone").forEach((zone) => {
+      zone.classList.remove("has-file");
+      zone.querySelector("input").value = "";
+      zone.querySelector(".drop-empty").hidden = false;
+      zone.querySelector(".file-selected").hidden = true;
+    });
+  }
+  document.querySelector("#hot-intent-period-fields").dataset.mode = monthly ? "monthly" : "weekly";
+  document.querySelector("#hot-intent-cycle-copy").hidden = monthly;
+  document.querySelector("#hot-intent-cycle-field").hidden = monthly;
+  document.querySelector("#hot-intent-cycle-summary").hidden = monthly;
+  document.querySelector("#hot-intent-month-field").hidden = !monthly;
+  document.querySelector("#hot-intent-confirm-step").hidden = monthly && !isMonthlyCycleMode();
+  document.querySelector("#hot-intent-confirm-connector").hidden = monthly && !isMonthlyCycleMode();
+  document.querySelector("#hot-intent-review-bar").hidden = monthly && !isMonthlyCycleMode();
+  document.querySelector("#hot-intent-current-label").textContent = monthly ? "本月热门意图" : "本期数据";
+  document.querySelector("#hot-intent-current-copy").textContent = monthly ? "用于统计当前月份" : "用于统计当前周期";
+  document.querySelector("#hot-intent-previous-label").textContent = monthly ? "上月热门意图" : "上期数据";
+  document.querySelector("#hot-intent-previous-copy").textContent = monthly ? "用于生成月度对比" : "用于生成周期对比";
+  document.querySelector("#hot-intent-period-requirement-label").textContent = monthly ? "报告月份" : "本期报告周期";
+  document.querySelector("#view-hot-intent .workflow-step:first-child small").textContent = monthly ? "选择本月与上月文件" : "选择两个统计周期";
+  document.querySelector("#view-hot-intent .rule-callout p").textContent = monthly
+    ? "当前客户直接调用已验证的多客户意图引擎与客户配置，Excel保持原导出格式。"
+    : "网页分析和Excel下载均直接调用已验证的同一套Python处理模块。";
+  if (monthly) {
+    state.selectedCycle = null;
+    state.hotIntentStatus = "missing";
+  }
+  resetResults();
+  hideError();
+  updateReadiness();
+}
+
+function populateReportTypes(customer, preferredType = null) {
+  const reportTypes = supportedReportTypes(customer);
+  homeReportTypeSelect.replaceChildren();
+  reportTypes.forEach((reportType) => {
+    homeReportTypeSelect.appendChild(new Option(REPORT_TYPE_LABELS[reportType], reportType));
+  });
+  workspaceState.reportType = reportTypes.includes(preferredType) ? preferredType : reportTypes[0] || null;
+  homeReportTypeSelect.value = workspaceState.reportType || "";
+  homeReportTypeSelect.disabled = reportTypes.length <= 1;
+}
+
+function applyWorkspaceConfiguration({ keepCurrentView = true } = {}) {
+  const customer = customerById(workspaceState.customerId) || CUSTOMER_CONFIGS[0];
+  const reportTypes = supportedReportTypes(customer);
+  if (!reportTypes.includes(workspaceState.reportType)) populateReportTypes(customer);
+  workspaceState.features = new Set(featuresFor(customer, workspaceState.reportType));
+
+  document.querySelectorAll("[data-feature]").forEach((element) => {
+    element.hidden = !workspaceState.features.has(element.dataset.feature);
+  });
+  document.querySelector("#weekly-report-title").textContent = "周报生成";
+  document.querySelector("#home-context-summary").textContent = `${customer.name} · ${REPORT_TYPE_LABELS[workspaceState.reportType] || ""}`;
+  if ((window.location.hash.slice(1) || "home") === "hot-intent") configureHotIntentMode();
+
+  const currentView = window.location.hash.slice(1) || "home";
+  if (keepCurrentView && !isViewAvailable(currentView)) navigate("home");
+}
+
+function initializeWorkspaceConfiguration() {
+  CUSTOMER_CONFIGS.forEach((customer) => {
+    homeCustomerSelect.appendChild(new Option(customer.name, customer.id));
+  });
+  homeCustomerSelect.value = workspaceState.customerId;
+  populateReportTypes(customerById(workspaceState.customerId));
+  applyWorkspaceConfiguration({ keepCurrentView: false });
 }
 
 function formatSize(bytes) {
@@ -203,7 +353,7 @@ function hideError() {
 }
 
 function isValidExcel(file) {
-  return /\.xlsx$/i.test(file.name);
+  return /\.xlsx?$/i.test(file.name);
 }
 
 function setWorkflow(stage) {
@@ -233,8 +383,6 @@ function renderCycleSelection() {
     summary.querySelector("strong").textContent = "请先完成并确认数据清洗";
     summary.querySelector("small").textContent = "";
     summary.querySelector("em").textContent = "热门意图：尚未分析";
-    startDate.value = "";
-    endDate.value = "";
     return;
   }
   summary.dataset.status = "confirmed";
@@ -243,8 +391,6 @@ function renderCycleSelection() {
   summary.querySelector("small").textContent = cycle.display_text;
   summary.querySelector("em").textContent = cycle.hot_intent_status === "confirmed"
     ? "热门意图：已确认" : cycle.hot_intent_status === "draft" ? "热门意图：待确认" : "热门意图：尚未分析";
-  startDate.value = cycle.start_date;
-  endDate.value = cycle.end_date;
 }
 
 function renderHotIntentReview(binding) {
@@ -257,8 +403,12 @@ function renderHotIntentReview(binding) {
     ? "热门意图结果已确认"
     : status === "draft" ? "热门意图结果待确认" : "尚未分析";
   const cycle = state.selectedCycle;
+  const customer = customerById(workspaceState.customerId);
   document.querySelector("#hot-intent-review-cycle").textContent = cycle
-    ? `${cycle.client}｜${cycle.display_text}` : "请选择报告周期";
+    ? `${cycle.client}｜${cycle.display_text}`
+    : isMonthlyCycleMode() && state.periodKey
+      ? `${customer?.name || workspaceState.customerId}｜${state.periodKey}`
+      : "请选择报告周期";
   document.querySelector("#hot-intent-confirmed-at").textContent = state.confirmedAt
     ? `确认时间：${state.confirmedAt}` : "确认时间：待确认";
   hotIntentConfirmButton.disabled = status !== "draft" || state.isAnalyzing;
@@ -271,6 +421,31 @@ function renderHotIntentReview(binding) {
     renderCycleSelection();
   }
   if (status === "confirmed") setWorkflow(4);
+}
+
+async function loadSelectedMonthlyHotIntentResult() {
+  if (!isMonthlyCycleMode() || !state.periodKey) return;
+  try {
+    const response = await fetch(
+      `/api/v1/hot-intent/monthly-cycle/${encodeURIComponent(workspaceState.customerId)}/${state.periodKey}`,
+    );
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    if (payload.status === "missing") {
+      renderHotIntentReview(payload.cycle_binding);
+      return;
+    }
+    state.analysisId = null;
+    state.downloadUrl = null;
+    state.downloadName = null;
+    renderResults(payload);
+    renderHotIntentReview(payload.cycle_binding);
+    downloadButton.disabled = true;
+    document.querySelector("#download-description").textContent = "已恢复该月份保存的结果；如需Excel，请重新运行分析后导出。";
+    if (payload.status !== "confirmed") setWorkflow(3);
+  } catch (error) {
+    showError(/fetch/i.test(error.message) ? "无法读取月报周期状态，请确认服务正在运行。" : error.message);
+  }
 }
 
 async function loadSelectedHotIntentResult() {
@@ -314,6 +489,7 @@ async function selectHotIntentCycle(value) {
 }
 
 async function loadHotIntentCycles() {
+  const previousSelection = state.selectedCycle ? cycleKey(state.selectedCycle) : "";
   hotIntentCycleSelect.disabled = true;
   hotIntentCycleSelect.innerHTML = '<option value="">正在读取可用周期…</option>';
   try {
@@ -331,7 +507,10 @@ async function loadHotIntentCycles() {
     state.cycles.forEach((cycle) => hotIntentCycleSelect.appendChild(
       new Option(cycleOptionLabel(cycle), cycleKey(cycle)),
     ));
-    hotIntentCycleSelect.value = cycleKey(state.cycles[0]);
+    const selection = state.cycles.some((cycle) => cycleKey(cycle) === previousSelection)
+      ? previousSelection
+      : cycleKey(state.cycles[0]);
+    hotIntentCycleSelect.value = selection;
     await selectHotIntentCycle(hotIntentCycleSelect.value);
   } catch (error) {
     state.cyclesLoaded = false;
@@ -352,16 +531,20 @@ function resetResults() {
   resultPlaceholder.hidden = false;
   resultPlaceholder.classList.remove("analyzing");
   document.querySelector("#empty-title").textContent = "结果区等待数据";
-  document.querySelector("#empty-copy").textContent = "选择已确认报告周期、上传两期Excel并运行分析后，结果将在此呈现。";
-  document.querySelector("#result-description").textContent = "运行分析后，这里将展示核心指标和本周Top20";
-  document.querySelector("#download-description").textContent = "Excel仅用于留档和人工复核；不下载也可确认并保存结果。";
+  document.querySelector("#empty-copy").textContent = isMultiClientMonthlyMode()
+    ? "选择报告月份、上传本月与上月Excel并运行分析后，结果将在此呈现。"
+    : "选择已确认报告周期、上传两期Excel并运行分析后，结果将在此呈现。";
+  document.querySelector("#result-description").textContent = `运行分析后，这里将展示核心指标和${isMultiClientMonthlyMode() ? "本月" : "本周"}Top20`;
+  document.querySelector("#download-description").textContent = isMultiClientMonthlyMode()
+    ? "Excel保持原多客户工作台的工作表、字段、样式和命名规则。"
+    : "Excel仅用于留档和人工复核；不下载也可确认并保存结果。";
   setWorkflow(1);
 }
 
 function setFile(kind, file) {
   if (!file || state.isAnalyzing) return;
   if (!isValidExcel(file)) {
-    showError("文件格式不正确，当前仅支持 .xlsx 文件。");
+    showError("仅支持 XLS / XLSX Excel 文件。");
     return;
   }
   if (file.size > 50 * 1024 * 1024) {
@@ -402,7 +585,7 @@ function setRequirement(name, complete, pendingText, completeText) {
 }
 
 function getReadiness() {
-  const periodReady = Boolean(state.selectedCycle && startDate.value && endDate.value);
+  const periodReady = isMultiClientMonthlyMode() ? Boolean(state.periodKey) : Boolean(state.selectedCycle);
   return {
     periodReady,
     dateOrderValid: true,
@@ -411,7 +594,8 @@ function getReadiness() {
 }
 
 function syncDateError() {
-  if (!state.selectedCycle) showError("请选择基础数据已经确认的报告周期。");
+  if (isMultiClientMonthlyMode() && !state.periodKey) showError("请选择报告月份。");
+  else if (!isMultiClientMonthlyMode() && !state.selectedCycle) showError("请选择基础数据已经确认的报告周期。");
   else hideError();
 }
 
@@ -425,10 +609,12 @@ function updateReadiness() {
   document.querySelector("#score-value").textContent = String(percent);
   document.querySelector("#score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
   document.querySelector("#readiness-title").textContent = readiness.allReady ? "可以开始分析" : "处理规则已就绪";
-  document.querySelector("#readiness-copy").textContent = readiness.allReady ? "文件和报告周期均已准备" : "请选择已确认周期并补充两份文件";
+  document.querySelector("#readiness-copy").textContent = readiness.allReady
+    ? (isMultiClientMonthlyMode() ? "文件和报告月份均已准备" : "文件和报告周期均已准备")
+    : (isMultiClientMonthlyMode() ? "请选择报告月份并补充两份文件" : "请选择已确认周期并补充两份文件");
   setRequirement("current", Boolean(state.current), "待上传", "已选择");
   setRequirement("previous", Boolean(state.previous), "待上传", "已选择");
-  setRequirement("period", readiness.periodReady, "待选择", "基础数据已确认");
+  setRequirement("period", readiness.periodReady, "待选择", isMultiClientMonthlyMode() ? "已选择" : "基础数据已确认");
   setRequirement("rules", true, "待配置", "已配置");
 
   analyzeButton.disabled = !readiness.allReady || state.isAnalyzing;
@@ -443,7 +629,7 @@ function setAnalyzing(isAnalyzing) {
   state.isAnalyzing = isAnalyzing;
   analyzeButton.setAttribute("aria-busy", String(isAnalyzing));
   analyzeButton.classList.toggle("loading", isAnalyzing);
-  document.querySelectorAll("#view-hot-intent .dropzone input, #view-hot-intent .remove-file, #hot-intent-cycle-select").forEach((element) => {
+  document.querySelectorAll("#view-hot-intent .dropzone input, #view-hot-intent .remove-file, #hot-intent-cycle-select, #hot-intent-period-key").forEach((element) => {
     element.disabled = isAnalyzing;
   });
   hotIntentConfirmButton.disabled = isAnalyzing || state.hotIntentStatus !== "draft";
@@ -527,7 +713,7 @@ function renderResults(payload) {
   document.querySelector("#metric-top-name").textContent = topIntent?.intent_name || "暂无有效意图";
   document.querySelector("#metric-top-hits").textContent = topIntent ? `${formatNumber(topIntent.hit_count)} 次命中` : "";
   document.querySelector("#result-period").textContent = payload.report_period;
-  document.querySelector("#ranking-title").textContent = `本周热门意图 Top${displayedCount}`;
+  document.querySelector("#ranking-title").textContent = `${isMultiClientMonthlyMode() ? "本月" : "本周"}热门意图 Top${displayedCount}`;
   document.querySelector("#ranking-description").textContent = displayedCount
     ? `页面展示本周期排名前${displayedCount}的重点意图，完整结果共${formatNumber(totalCount)}条，支持下载Excel查看全部明细。`
     : "本周期暂无有效意图，支持下载Excel查看完整结果。";
@@ -560,7 +746,7 @@ function renderResults(payload) {
   resultPlaceholder.hidden = true;
   resultPlaceholder.classList.remove("analyzing");
   analysisResults.hidden = false;
-  document.querySelector("#result-description").textContent = `分析完成 · 已展示本周前${displayedCount}名`;
+  document.querySelector("#result-description").textContent = `分析完成 · 已展示${isMultiClientMonthlyMode() ? "本月" : "本周"}前${displayedCount}名`;
   downloadButton.disabled = !state.downloadUrl;
 }
 
@@ -594,7 +780,9 @@ async function unknownResponseMessage(response) {
 async function runAnalysis() {
   const readiness = getReadiness();
   if (!readiness.allReady || state.isAnalyzing) {
-    showError("请先选择基础数据已确认的报告周期并上传两份Excel。");
+    showError(isMultiClientMonthlyMode()
+      ? "请先选择报告月份并上传本月、上月两份Excel。"
+      : "请先选择基础数据已确认的报告周期并上传两份Excel。");
     return;
   }
 
@@ -607,9 +795,15 @@ async function runAnalysis() {
   const formData = new FormData();
   formData.append("current_file", state.current);
   formData.append("previous_file", state.previous);
-  formData.append("start_date", startDate.value);
-  formData.append("end_date", endDate.value);
-  formData.append("client", state.selectedCycle.client);
+  formData.append("customer_id", workspaceState.customerId);
+  formData.append("report_type", workspaceState.reportType);
+  if (isMultiClientMonthlyMode()) {
+    formData.append("period_key", state.periodKey);
+  } else {
+    formData.append("start_date", state.selectedCycle.start_date);
+    formData.append("end_date", state.selectedCycle.end_date);
+    formData.append("client", state.selectedCycle.client);
+  }
 
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 120000);
@@ -626,9 +820,13 @@ async function runAnalysis() {
     state.downloadUrl = payload.download_url;
     state.downloadName = payload.file_name;
     renderResults(payload);
-    renderHotIntentReview(payload.cycle_binding);
+    if (!isMultiClientMonthlyMode() || payload.cycle_binding) renderHotIntentReview(payload.cycle_binding);
     setWorkflow(3);
-    showToast("分析完成并保存为待确认，请核对结果。Excel可按需导出留档。");
+    showToast(isMultiClientMonthlyMode()
+      ? (payload.cycle_binding
+        ? "月报热门意图分析完成并保存为待确认，可下载原格式Excel。"
+        : "月报热门意图分析完成，可下载原格式Excel。")
+      : "分析完成并保存为待确认，请核对结果。Excel可按需导出留档。");
   } catch (error) {
     const message = error.name === "AbortError"
       ? "分析等待时间过长，请检查文件大小后重试。"
@@ -649,25 +847,32 @@ async function runAnalysis() {
 }
 
 async function confirmHotIntentResult() {
-  if (!state.selectedCycle || state.hotIntentStatus !== "draft" || state.isAnalyzing) return;
+  if ((!state.selectedCycle && !isMonthlyCycleMode()) || state.hotIntentStatus !== "draft" || state.isAnalyzing) return;
   hotIntentConfirmButton.disabled = true;
   hotIntentConfirmButton.querySelector("span").textContent = "正在确认…";
   hideError();
   try {
     const cycle = state.selectedCycle;
-    const response = await fetch("/api/v1/hot-intent/confirm", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const requestBody = isMonthlyCycleMode()
+      ? {
+        customer_id: workspaceState.customerId,
+        report_type: workspaceState.reportType,
+        period_key: state.periodKey,
+      }
+      : {
         client: cycle.client,
         start_date: cycle.start_date,
         end_date: cycle.end_date,
-      }),
+      };
+    const response = await fetch("/api/v1/hot-intent/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(requestBody),
     });
     if (!response.ok) throw new Error(await responseMessage(response));
     const payload = await response.json();
     renderHotIntentReview(payload.cycle_binding);
-    state.selectedCycle.hot_intent_status = "confirmed";
+    if (state.selectedCycle) state.selectedCycle.hot_intent_status = "confirmed";
     showToast("热门意图结果已确认，可供后续报告流程读取。");
   } catch (error) {
     showError(/fetch/i.test(error.message) ? "无法连接本地确认服务，请确认服务正在运行。" : error.message);
@@ -764,6 +969,8 @@ function updateUnknownReviewReadiness() {
   unknownConfirmButton.disabled = unknownState.status !== "draft" || reviewed !== selects.length
     || completedExtras !== extras.length || unknownState.isAnalyzing;
   unknownAddCustomButton.disabled = unknownState.status !== "draft" || unknownState.isAnalyzing;
+  unknownEditButton.hidden = unknownState.status !== "confirmed";
+  unknownEditButton.disabled = unknownState.status !== "confirmed" || unknownState.isAnalyzing;
 }
 
 function unknownReviewSourceLabel(sourceType) {
@@ -911,7 +1118,8 @@ function renderUnknownReview(payload) {
   const confirmed = unknownState.status === "confirmed";
   unknownState.extraReviewItems.forEach((review) => appendUnknownExtraReviewItem(review, confirmed));
   document.querySelector("#unknown-review-title").textContent = confirmed
-    ? "未知问题结果已确认" : "未知问题分析结果待确认";
+    ? "未知问题结果已确认"
+    : unknownState.isEditingConfirmed ? "未知问题结果待重新确认" : "未知问题分析结果待确认";
   const cycle = unknownState.selectedCycle;
   const count = payload.cycle_binding?.final_new_question_count;
   document.querySelector("#unknown-review-cycle").textContent = cycle
@@ -919,7 +1127,7 @@ function renderUnknownReview(payload) {
     : "请选择报告周期";
   document.querySelector("#unknown-confirmed-at").textContent = unknownState.confirmedAt
     ? `确认时间：${unknownState.confirmedAt}` : "确认时间：待确认";
-  unknownConfirmButton.querySelector("span").textContent = confirmed ? "已确认" : "确认本期新增问题";
+  unknownConfirmButton.querySelector("span").textContent = confirmed ? "已确认" : "确认未知问题结果";
   syncManualReviewAddButtons();
   if (cycle) {
     cycle.unknown_issue_status = unknownState.status;
@@ -998,6 +1206,7 @@ function resetUnknownResults() {
   unknownState.candidateReviews = null;
   unknownState.manualReview = [];
   unknownState.extraReviewItems = [];
+  unknownState.isEditingConfirmed = false;
   unknownDownloadButton.disabled = true;
   unknownAnalysisResults.hidden = true;
   unknownResultPlaceholder.hidden = false;
@@ -1009,12 +1218,14 @@ function resetUnknownResults() {
   document.querySelector("#unknown-review-count").textContent = "0 / 0 已审核";
   unknownConfirmButton.disabled = true;
   unknownAddCustomButton.disabled = true;
+  unknownEditButton.hidden = true;
+  unknownEditButton.disabled = true;
 }
 
 function setUnknownFile(kind, file) {
   if (!file || unknownState.isAnalyzing) return;
   if (!isValidExcel(file)) {
-    showUnknownError("文件格式不正确，当前仅支持 .xlsx 文件。");
+    showUnknownError("仅支持 XLS / XLSX Excel 文件。");
     return;
   }
   if (file.size > 50 * 1024 * 1024) {
@@ -1251,6 +1462,7 @@ async function runUnknownAnalysis() {
     if (!response.ok) throw new Error(await unknownResponseMessage(response));
 
     const payload = await response.json();
+    unknownState.isEditingConfirmed = false;
     unknownState.analysisId = payload.analysis_id;
     unknownState.downloadUrl = payload.download_url;
     unknownState.downloadName = payload.file_name;
@@ -1317,11 +1529,36 @@ async function confirmUnknownResult() {
     });
     if (!confirmResponse.ok) throw new Error(await responseMessage(confirmResponse));
     const payload = await confirmResponse.json();
+    unknownState.isEditingConfirmed = false;
     renderUnknownResults(payload);
     renderUnknownReview(payload);
     showToast(payload.final_new_questions.length ? "本期新增问题已确认并保存。" : "已确认：本期暂无新增问题。");
   } catch (error) {
     showUnknownError(/fetch/i.test(error.message) ? "无法连接本地确认服务，请确认服务正在运行。" : error.message);
+    updateUnknownReviewReadiness();
+  }
+}
+
+async function editConfirmedUnknownResult() {
+  if (!unknownState.selectedCycle || unknownState.status !== "confirmed" || unknownState.isAnalyzing) return;
+  const cycle = unknownState.selectedCycle;
+  unknownEditButton.disabled = true;
+  hideUnknownError();
+  try {
+    const response = await fetch("/api/v1/unknown-issue/edit-confirmed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client: cycle.client, start_date: cycle.start_date, end_date: cycle.end_date }),
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    unknownState.isEditingConfirmed = true;
+    renderUnknownResults(payload);
+    renderUnknownReview(payload);
+    unknownDownloadButton.disabled = !unknownState.downloadUrl;
+    showToast("已进入编辑状态，修改后请重新确认未知问题结果。");
+  } catch (error) {
+    showUnknownError(/fetch/i.test(error.message) ? "无法连接本地服务，请确认服务正在运行。" : error.message);
     updateUnknownReviewReadiness();
   }
 }
@@ -1487,7 +1724,7 @@ function resetCleanReview() {
 
 function setCleanFile(kind, file) {
   if (!file || cleaningState.isCleaning || cleaningState.isConfirming) return;
-  if (!isValidExcel(file)) return setCleaningError("文件格式不正确，当前仅支持 .xlsx 文件。");
+  if (!isValidExcel(file)) return setCleaningError("仅支持 XLS / XLSX Excel 文件。");
   if (file.size > 50 * 1024 * 1024) return setCleaningError("单个Excel文件不能超过50 MB。");
   if (cleaningState.status === "confirmed") {
     showToast("重新分析会将本周期恢复为待确认，请完成后重新审核。");
@@ -1708,7 +1945,7 @@ async function confirmCleanData() {
 const REPORT_MODULES = [
   ["cleanedData", "cleaned_data_status", "数据清洗", "data-cleaning"],
   ["hotIntent", "hot_intent_status", "热门意图分析", "hot-intent"],
-  ["unknownIssue", "unknown_issue_status", "未知问题分析", "unknown-question"],
+  ["unknownIssue", "unknown_issue_status", "未知问题分析", "unknown-issue"],
 ];
 
 function reportCycleOptionLabel(cycle) {
@@ -1794,7 +2031,7 @@ async function goToReportModule(viewName) {
     hotIntentCycleSelect.value = value;
     await selectHotIntentCycle(value);
   }
-  if (viewName === "unknown-question" && unknownState.cyclesLoaded && unknownState.cycles.some((item) => cycleKey(item) === value)) {
+  if (viewName === "unknown-issue" && unknownState.cyclesLoaded && unknownState.cycles.some((item) => cycleKey(item) === value)) {
     unknownCycleSelect.value = value;
     await selectUnknownCycle(value);
   }
@@ -1828,7 +2065,7 @@ function resetReportResult() {
 function setReportFile(kind, file) {
   if (!file || reportState.isGenerating) return;
   if (!isValidExcel(file)) {
-    showReportError("文件格式不正确，当前仅支持 .xlsx 文件。");
+    showReportError("仅支持 XLS / XLSX Excel 文件。");
     return;
   }
   if (file.size > 50 * 1024 * 1024) {
@@ -2090,6 +2327,8 @@ async function downloadReportAiReadResult() {
   }
 }
 
+renderModuleEntrypoints();
+
 document.querySelectorAll(".nav-item").forEach((item) => {
   item.addEventListener("click", () => navigate(item.dataset.view));
 });
@@ -2226,30 +2465,44 @@ document.querySelectorAll("[data-unknown-tab]").forEach((button) => {
   document.addEventListener(eventName, (event) => event.preventDefault());
 });
 
-function handlePeriodInput() {
-  if (state.isAnalyzing) return;
-  resetResults();
-  syncDateError();
-  updateReadiness();
-}
-
-[startDate, endDate].forEach((input) => {
-  ["input", "change"].forEach((eventName) => input.addEventListener(eventName, handlePeriodInput));
-});
-
 analyzeButton.addEventListener("click", runAnalysis);
 downloadButton.addEventListener("click", downloadResult);
 hotIntentCycleSelect.addEventListener("change", () => selectHotIntentCycle(hotIntentCycleSelect.value));
+hotIntentPeriodKey.addEventListener("change", () => {
+  state.periodKey = hotIntentPeriodKey.value;
+  resetResults();
+  if (isMonthlyCycleMode()) {
+    renderHotIntentReview({ status: "missing", confirmed_at: null });
+    if (state.periodKey) loadSelectedMonthlyHotIntentResult();
+  }
+  syncDateError();
+  updateReadiness();
+});
 hotIntentConfirmButton.addEventListener("click", confirmHotIntentResult);
 unknownAnalyzeButton.addEventListener("click", runUnknownAnalysis);
 unknownDownloadButton.addEventListener("click", downloadUnknownResult);
 unknownCycleSelect.addEventListener("change", () => selectUnknownCycle(unknownCycleSelect.value));
 unknownConfirmButton.addEventListener("click", confirmUnknownResult);
+unknownEditButton.addEventListener("click", editConfirmedUnknownResult);
 unknownAddCustomButton.addEventListener("click", addCustomUnknownQuestion);
 reportCycleSelect.addEventListener("change", () => selectReportCycle(reportCycleSelect.value));
 reportCycleGenerateButton.addEventListener("click", runCycleReportGeneration);
 document.querySelectorAll("[data-report-go]").forEach((button) => {
   button.addEventListener("click", () => goToReportModule(button.dataset.reportGo));
+});
+document.querySelector("#home-brand").addEventListener("click", () => navigate("home"));
+document.querySelector("#breadcrumb-home").addEventListener("click", () => navigate("home"));
+homeCustomerSelect.addEventListener("change", () => {
+  workspaceState.customerId = homeCustomerSelect.value;
+  populateReportTypes(customerById(workspaceState.customerId));
+  applyWorkspaceConfiguration();
+});
+homeReportTypeSelect.addEventListener("change", () => {
+  workspaceState.reportType = homeReportTypeSelect.value;
+  applyWorkspaceConfiguration();
+});
+document.querySelectorAll("[data-home-view]").forEach((card) => {
+  card.addEventListener("click", () => navigate(card.dataset.homeView));
 });
 reportGenerateButton.addEventListener("click", runLegacyReportGeneration);
 reportOpenButton.addEventListener("click", openReportResult);
@@ -2290,8 +2543,9 @@ document.querySelector("#mobile-menu").addEventListener("click", (event) => {
 });
 
 window.addEventListener("hashchange", () => navigate(window.location.hash.slice(1)));
+initializeWorkspaceConfiguration();
 updateReadiness();
 updateUnknownReadiness();
 updateReportReadiness();
 updateCleaningReadiness();
-navigate(window.location.hash.slice(1) || "data-cleaning");
+navigate(window.location.hash.slice(1) || "home");

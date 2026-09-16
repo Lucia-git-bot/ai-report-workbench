@@ -517,9 +517,8 @@ def build_template_view_data(
                 "current": summary["averageCallDurationSeconds"],
             },
             "satisfaction": {
-                # Schema 1.1 deliberately has no previous-period satisfaction fields.
-                "previousReviews": None,
-                "previousPositive": None,
+                "previousReviews": satisfaction.get("previousResponseCount"),
+                "previousPositive": satisfaction.get("previousPositiveCount"),
                 "currentReviews": satisfaction["responseCount"],
                 "currentPositive": satisfaction["positiveCount"],
             },
@@ -640,13 +639,37 @@ def _validate_generated_html(
         summary["averageCallDurationSeconds"],
         embedded["serviceDuration"]["averageDuration"]["current"],
     )
+    satisfaction = source_data["satisfaction"]
+    embedded_satisfaction = embedded["serviceDuration"]["satisfaction"]
+    _assert_equal(
+        "HTML本期满意度参评数",
+        satisfaction["responseCount"],
+        embedded_satisfaction["currentReviews"],
+    )
+    _assert_equal(
+        "HTML本期满意度好评数",
+        satisfaction["positiveCount"],
+        embedded_satisfaction["currentPositive"],
+    )
+    if "previousResponseCount" in satisfaction:
+        _assert_equal(
+            "HTML上期满意度参评数",
+            satisfaction["previousResponseCount"],
+            embedded_satisfaction["previousReviews"],
+        )
+    if "previousPositiveCount" in satisfaction:
+        _assert_equal(
+            "HTML上期满意度好评数",
+            satisfaction["previousPositiveCount"],
+            embedded_satisfaction["previousPositive"],
+        )
     _assert_rate(
         "HTML呼入整体接通率",
         summary["overallInboundAnswerRate"],
         sum((row["connected"] or 0) for row in embedded["serviceInbound"]["daily"]),
         sum((row["total"] or 0) for row in embedded["serviceInbound"]["daily"]),
     )
-    _check(checks, "html-call-data", "HTML通话数据", "总呼入、接通率和平均通话时长与report-data一致。")
+    _check(checks, "html-call-data", "HTML通话数据", "总呼入、接通率、平均通话时长和满意度与report-data一致。")
 
     within = source_data["answerWithin20Seconds"]
     embedded_manual = embedded["serviceManual"]["daily"]

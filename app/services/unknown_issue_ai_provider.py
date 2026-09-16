@@ -1,4 +1,4 @@
-"""OpenAI 兼容的未知问题语义分析 Provider。
+"""LiteLLM Responses API 未知问题语义分析 Provider。
 
 本模块只实现 ``UnknownIssueAIProvider`` 所需的三个语义步骤。清洗后的频次、
 排序、匹配率、阈值分类和最终结果编排仍由 ``unknown_issue_processor`` 完成。
@@ -11,13 +11,20 @@ import logging
 import os
 import socket
 import ssl
+import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from http.client import HTTPConnection, HTTPSConnection
+from itertools import count
 from pathlib import Path
 from typing import Mapping, Sequence
 from urllib.parse import urlsplit
 
+from app.services.knowledge_candidate_retriever import (
+    KnowledgeCandidateRetriever,
+    LocalRetrievalSettings,
+)
 from app.services.unknown_issue_processor import (
     AIMatchCandidate,
     AINewFAQReview,
@@ -35,12 +42,23 @@ from app.services.unknown_issue_processor import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "ai.json"
-DEFAULT_BASE_URL = "https://azure_openai.vocustcorp.com/openai/v1"
-DEFAULT_MODEL = "gpt-5.6-luna"
+DEFAULT_PROVIDER = "litellm"
+DEFAULT_BASE_URL = "https://litellm-ai.cemsmart.com/v1"
+DEFAULT_MODEL = "gpt-5.6-sol"
+DEFAULT_WIRE_API = "responses"
+DEFAULT_REASONING_EFFORT = "medium"
+DEFAULT_USERNAME = "lushuqin"
 DEFAULT_TIMEOUT_SECONDS = 180.0
 DEFAULT_CANDIDATE_LIMIT = 12
+DEFAULT_RETRIEVAL_MODE = "shadow"
 MAX_CLASSIFICATION_REPAIR_ATTEMPTS = 2
+MAX_TRANSIENT_HTTP_ATTEMPTS = 3
+TRANSIENT_HTTP_STATUS_CODES = frozenset({500, 502, 503, 504})
+TRANSIENT_HTTP_RETRY_DELAYS_SECONDS = (2.0, 5.0)
+LARGE_REQUEST_BYTE_THRESHOLD = 128 * 1024
+KNOWLEDGE_CATALOG_BATCH_BYTE_BUDGET = 80 * 1024
 logger = logging.getLogger(__name__)
+request_logger = logging.getLogger("uvicorn.error")
 
 
 class AIProviderConfigurationError(Exception):
@@ -57,20 +75,27 @@ class UnknownIssueAISettings:
     api_key: str = field(repr=False)
     username: str = field(repr=False)
     model: str
+    provider: str = DEFAULT_PROVIDER
+    wire_api: str = DEFAULT_WIRE_API
+    reasoning_effort: str = DEFAULT_REASONING_EFFORT
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     candidate_limit: int = DEFAULT_CANDIDATE_LIMIT
+    retrieval_mode: str = DEFAULT_RETRIEVAL_MODE
+    local_retrieval: LocalRetrievalSettings = field(
+        default_factory=LocalRetrievalSettings
+    )
     json_mode: bool = True
 
     @property
     def endpoint(self) -> str:
         normalized = self.base_url.rstrip("/")
-        if normalized.endswith("/chat/completions"):
+        if normalized.endswith("/responses"):
             return normalized
-        return f"{normalized}/chat/completions"
+        return f"{normalized}/responses"
 
     @property
     def provider_label(self) -> str:
-        return f"real-company-ai:{self.model}"
+        return f"litellm:{self.model}"
 
 
 def _read_config(path: Path, *, required: bool) -> dict[str, object]:
@@ -134,6 +159,91 @@ def _boolean(value: object, default: bool) -> bool:
     raise AIProviderConfigurationError("json_mode必须是true或false。")
 
 
+def _local_retrieval_settings(config: object, *, limit: int) -> LocalRetrievalSettings:
+    values = config if isinstance(config, dict) else {}
+    defaults = LocalRetrievalSettings(limit=limit)
+    return LocalRetrievalSettings(
+        limit=limit,
+        rrf_k=_positive_int(values.get("rrf_k"), "本地召回RRF参数", defaults.rrf_k),
+        channel_depth=_positive_int(
+            values.get("channel_depth"), "本地召回通道深度", defaults.channel_depth
+        ),
+        question_weight=_positive_float(
+            values.get("question_weight"), "FAQ问题召回权重", defaults.question_weight
+        ),
+        keyword_weight=_positive_float(
+            values.get("keyword_weight"), "关键词召回权重", defaults.keyword_weight
+        ),
+        answer_weight=_positive_float(
+            values.get("answer_weight"), "FAQ答案召回权重", defaults.answer_weight
+        ),
+        category_weight=_positive_float(
+            values.get("category_weight"), "类别召回权重", defaults.category_weight
+        ),
+        exact_weight=_positive_float(
+            values.get("exact_weight"), "精确包含召回权重", defaults.exact_weight
+        ),
+        overlap_weight=_positive_float(
+            values.get("overlap_weight"), "字符重合召回权重", defaults.overlap_weight
+        ),
+        alias_weight=_positive_float(
+            values.get("alias_weight"), "概念别名召回权重", defaults.alias_weight
+        ),
+        standard_question_weight=_positive_int(
+            values.get("standard_question_weight"),
+            "标准问法召回权重",
+            defaults.standard_question_weight,
+        ),
+        original_question_weight=_positive_int(
+            values.get("original_question_weight"),
+            "原始问法召回权重",
+            defaults.original_question_weight,
+        ),
+    )
+
+
+def _extract_responses_text(payload: object) -> str:
+    """从 Responses API 原始响应中提取最终 assistant 文本。"""
+
+    if not isinstance(payload, dict):
+        return ""
+    output_text = payload.get("output_text")
+    if isinstance(output_text, str) and output_text.strip():
+        return output_text.strip()
+
+    fragments: list[str] = []
+    output = payload.get("output")
+    if not isinstance(output, list):
+        return ""
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "output_text":
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                fragments.append(text)
+    return "".join(fragments).strip()
+
+
+def _extract_responses_usage(payload: object) -> tuple[int | None, int | None]:
+    """Return token counts without retaining request or response content."""
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("usage"), dict):
+        return None, None
+    usage = payload["usage"]
+
+    def token_count(name: str) -> int | None:
+        value = usage.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    return token_count("input_tokens"), token_count("output_tokens")
+
+
 def load_unknown_issue_ai_settings(
     environ: Mapping[str, str] | None = None,
     *,
@@ -146,11 +256,19 @@ def load_unknown_issue_ai_settings(
     path = Path(explicit_path).expanduser() if explicit_path else DEFAULT_CONFIG_PATH
     file_config = _read_config(path, required=bool(explicit_path))
 
+    configured_provider = str(file_config.get("provider", "")).strip().casefold()
+    litellm_config = file_config if configured_provider == DEFAULT_PROVIDER else {}
+    provider = _first_nonempty(
+        env.get("UNKNOWN_ISSUE_AI_PROVIDER_TYPE"),
+        litellm_config.get("provider"),
+        DEFAULT_PROVIDER,
+    ).casefold()
+    if provider != DEFAULT_PROVIDER:
+        raise AIProviderConfigurationError("未知问题AI provider必须为litellm。")
+
     base_url = _first_nonempty(
-        env.get("COMPANY_AI_BASE_URL"),
-        env.get("UNKNOWN_ISSUE_AI_BASE_URL"),
-        env.get("OPENAI_BASE_URL"),
-        file_config.get("base_url"),
+        env.get("LITELLM_BASE_URL"),
+        litellm_config.get("base_url"),
         DEFAULT_BASE_URL,
     )
     parsed_base_url = urlsplit(base_url)
@@ -158,38 +276,44 @@ def load_unknown_issue_ai_settings(
         raise AIProviderConfigurationError(
             "公司AI服务地址必须是以http://或https://开头的有效URL。"
         )
-    api_key = _first_nonempty(
-        env.get("COMPANY_AI_API_KEY"),
-        env.get("UNKNOWN_ISSUE_AI_API_KEY"),
-        env.get("OPENAI_API_KEY"),
-        file_config.get("api_key"),
-    )
+    api_key = _first_nonempty(env.get("LITELLM_API_KEY"))
     username = _first_nonempty(
-        env.get("COMPANY_AI_USERNAME"),
-        env.get("UNKNOWN_ISSUE_AI_USERNAME"),
-        env.get("OPENAI_USERNAME"),
-        file_config.get("username"),
+        env.get("LITELLM_USERNAME"),
+        litellm_config.get("username"),
+        (
+            litellm_config.get("http_headers", {}).get("UserName")
+            if isinstance(litellm_config.get("http_headers"), dict)
+            else ""
+        ),
+        DEFAULT_USERNAME,
     )
     model = _first_nonempty(
-        env.get("COMPANY_AI_MODEL"),
-        env.get("UNKNOWN_ISSUE_AI_MODEL"),
-        env.get("OPENAI_MODEL"),
-        file_config.get("model"),
+        env.get("LITELLM_MODEL"),
+        litellm_config.get("model"),
         DEFAULT_MODEL,
     )
+    wire_api = _first_nonempty(
+        env.get("LITELLM_WIRE_API"),
+        litellm_config.get("wire_api"),
+        DEFAULT_WIRE_API,
+    ).casefold()
+    if wire_api != DEFAULT_WIRE_API:
+        raise AIProviderConfigurationError("未知问题AI wire_api必须为responses。")
+    reasoning_effort = _first_nonempty(
+        env.get("LITELLM_REASONING_EFFORT"),
+        litellm_config.get("reasoning_effort"),
+        litellm_config.get("model_reasoning_effort"),
+        DEFAULT_REASONING_EFFORT,
+    ).casefold()
     if not api_key:
         raise AIProviderNotConfiguredError(
-            "AI分析服务未配置，请完成配置后运行。当前未知问题AI分析器尚未配置。"
-        )
-    if not username:
-        raise AIProviderConfigurationError(
-            "公司AI UserName未配置，请设置COMPANY_AI_USERNAME后重启服务。"
+            "AI分析服务未配置，请设置LITELLM_API_KEY后重启服务。"
         )
 
     timeout_seconds = _positive_float(
         _first_nonempty(
             env.get("UNKNOWN_ISSUE_AI_TIMEOUT_SECONDS"),
-            file_config.get("timeout_seconds"),
+            litellm_config.get("timeout_seconds"),
         ),
         "AI请求超时时间",
         DEFAULT_TIMEOUT_SECONDS,
@@ -197,48 +321,92 @@ def load_unknown_issue_ai_settings(
     candidate_limit = _positive_int(
         _first_nonempty(
             env.get("UNKNOWN_ISSUE_AI_CANDIDATE_LIMIT"),
-            file_config.get("candidate_limit"),
+            litellm_config.get("candidate_limit"),
         ),
         "知识库候选数量",
         DEFAULT_CANDIDATE_LIMIT,
     )
+    retrieval_mode = _first_nonempty(
+        env.get("UNKNOWN_ISSUE_AI_RETRIEVAL_MODE"),
+        litellm_config.get("retrieval_mode"),
+        DEFAULT_RETRIEVAL_MODE,
+    ).casefold()
+    if retrieval_mode not in {"legacy_gpt_catalog", "local_hybrid", "shadow"}:
+        raise AIProviderConfigurationError(
+            "retrieval_mode仅支持legacy_gpt_catalog、local_hybrid或shadow。"
+        )
+    local_candidate_limit = _positive_int(
+        _first_nonempty(
+            env.get("UNKNOWN_ISSUE_AI_LOCAL_CANDIDATE_LIMIT"),
+            litellm_config.get("local_candidate_limit"),
+        ),
+        "本地知识库候选数量",
+        LocalRetrievalSettings().limit,
+    )
+    local_retrieval = _local_retrieval_settings(
+        litellm_config.get("local_retrieval"), limit=local_candidate_limit
+    )
     json_mode_value = env.get("UNKNOWN_ISSUE_AI_JSON_MODE")
     if json_mode_value is None:
-        json_mode_value = file_config.get("json_mode")
+        json_mode_value = litellm_config.get("json_mode")
 
     return UnknownIssueAISettings(
         base_url=base_url,
         api_key=api_key,
         username=username,
         model=model,
+        provider=provider,
+        wire_api=wire_api,
+        reasoning_effort=reasoning_effort,
         timeout_seconds=timeout_seconds,
         candidate_limit=candidate_limit,
+        retrieval_mode=retrieval_mode,
+        local_retrieval=local_retrieval,
         json_mode=_boolean(json_mode_value, True),
     )
 
 
 class OpenAICompatibleChatClient:
-    """使用标准库调用 OpenAI 兼容的 ``/chat/completions`` 接口。"""
+    """使用标准库调用 LiteLLM 的 OpenAI Responses 兼容接口。"""
 
     def __init__(self, settings: UnknownIssueAISettings) -> None:
         self.settings = settings
         self.ssl_context = _create_system_ssl_context()
+        self._call_sequence = count(1)
 
-    def complete_json(self, *, system_prompt: str, user_payload: object) -> dict:
+    def complete_json(
+        self,
+        *,
+        system_prompt: str,
+        user_payload: object,
+        stage: str = "其他",
+        input_count: int = 0,
+    ) -> dict:
+        user_content = json.dumps(
+            user_payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         body: dict[str, object] = {
             "model": self.settings.model,
-            "messages": [
+            "input": [
                 {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
-                    "content": json.dumps(user_payload, ensure_ascii=False, separators=(",", ":")),
+                    "content": user_content,
                 },
             ],
+            "reasoning": {"effort": self.settings.reasoning_effort},
         }
         if self.settings.json_mode:
-            body["response_format"] = {"type": "json_object"}
+            body["text"] = {"format": {"type": "json_object"}}
 
         encoded_body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        request_character_count = len(system_prompt) + len(user_content)
+        request_byte_count = len(encoded_body)
+        estimated_token_count = max(1, (request_character_count + 1) // 2)
+        is_large_request = request_byte_count >= LARGE_REQUEST_BYTE_THRESHOLD
+        call_number = next(self._call_sequence)
         headers = {
             "Authorization": f"Bearer {self.settings.api_key}",
             "UserName": self.settings.username,
@@ -249,59 +417,181 @@ class OpenAICompatibleChatClient:
         request_path = parsed_endpoint.path or "/"
         if parsed_endpoint.query:
             request_path = f"{request_path}?{parsed_endpoint.query}"
-        connection: HTTPConnection
+        response_payload: object | None = None
+        for attempt in range(1, MAX_TRANSIENT_HTTP_ATTEMPTS + 1):
+            started_at = datetime.now().astimezone().isoformat(timespec="milliseconds")
+            started = time.perf_counter()
+            request_logger.info(
+                "AI call start call=%s stage=%s attempt=%s/%s input_count=%s "
+                "request_chars=%s request_bytes=%s estimated_tokens=%s "
+                "large_request=%s model=%s "
+                "started_at=%s",
+                call_number,
+                stage,
+                attempt,
+                MAX_TRANSIENT_HTTP_ATTEMPTS,
+                input_count,
+                request_character_count,
+                request_byte_count,
+                estimated_token_count,
+                is_large_request,
+                self.settings.model,
+                started_at,
+            )
+            connection = self._create_connection(parsed_endpoint)
+            try:
+                connection.request("POST", request_path, body=encoded_body, headers=headers)
+                response = connection.getresponse()
+                status_code = response.status
+                response_body = response.read()
+                elapsed_seconds = time.perf_counter() - started
+                if not 200 <= status_code < 300:
+                    request_logger.warning(
+                        "AI call failed call=%s stage=%s attempt=%s/%s input_count=%s "
+                        "request_chars=%s request_bytes=%s estimated_tokens=%s "
+                        "large_request=%s model=%s elapsed_seconds=%.3f http_status=%s",
+                        call_number,
+                        stage,
+                        attempt,
+                        MAX_TRANSIENT_HTTP_ATTEMPTS,
+                        input_count,
+                        request_character_count,
+                        request_byte_count,
+                        estimated_token_count,
+                        is_large_request,
+                        self.settings.model,
+                        elapsed_seconds,
+                        status_code,
+                    )
+                    error = _CompanyAIHTTPError(status_code, response_body)
+                    if (
+                        status_code in TRANSIENT_HTTP_STATUS_CODES
+                        and attempt < MAX_TRANSIENT_HTTP_ATTEMPTS
+                    ):
+                        retry_delay = TRANSIENT_HTTP_RETRY_DELAYS_SECONDS[attempt - 1]
+                        request_logger.warning(
+                            "AI call retry scheduled call=%s stage=%s next_attempt=%s/%s "
+                            "delay_seconds=%.1f http_status=%s",
+                            call_number,
+                            stage,
+                            attempt + 1,
+                            MAX_TRANSIENT_HTTP_ATTEMPTS,
+                            retry_delay,
+                            status_code,
+                        )
+                        time.sleep(retry_delay)
+                        continue
+                    raise error
+                response_payload = json.loads(response_body.decode("utf-8"))
+                usage_input_tokens, usage_output_tokens = _extract_responses_usage(
+                    response_payload
+                )
+                request_logger.info(
+                    "AI call completed call=%s stage=%s attempt=%s/%s input_count=%s "
+                    "request_chars=%s request_bytes=%s estimated_tokens=%s "
+                    "usage.input_tokens=%s usage.output_tokens=%s "
+                    "large_request=%s model=%s elapsed_seconds=%.3f http_status=%s",
+                    call_number,
+                    stage,
+                    attempt,
+                    MAX_TRANSIENT_HTTP_ATTEMPTS,
+                    input_count,
+                    request_character_count,
+                    request_byte_count,
+                    estimated_token_count,
+                    usage_input_tokens,
+                    usage_output_tokens,
+                    is_large_request,
+                    self.settings.model,
+                    time.perf_counter() - started,
+                    status_code,
+                )
+                break
+            except _CompanyAIHTTPError as exc:
+                message = "请检查服务地址、API Key和模型名称。"
+                try:
+                    error_payload = json.loads(exc.response_body.decode("utf-8"))
+                    api_message = error_payload.get("error", {}).get("message")
+                    if api_message:
+                        message = _redact_sensitive(
+                            str(api_message),
+                            self.settings.api_key,
+                            self.settings.username,
+                        )[:300]
+                except (UnicodeError, json.JSONDecodeError, AttributeError):
+                    pass
+                if exc.status_code in TRANSIENT_HTTP_STATUS_CODES:
+                    raise AIProcessingError(
+                        "AI服务瞬时错误连续发生3次，已停止重试"
+                        f"（HTTP {exc.status_code}，阶段：{stage}，输入数量：{input_count}，"
+                        f"请求字符数：{request_character_count}，请求字节数：{request_byte_count}）。"
+                        "请稍后使用同一文件重试；"
+                        "如仍失败，请联系管理员查看该阶段日志。"
+                    ) from exc
+                raise AIProcessingError(
+                    f"AI服务请求失败（HTTP {exc.status_code}，阶段：{stage}）：{message}"
+                ) from exc
+            except (OSError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+                request_logger.warning(
+                    "AI call transport error call=%s stage=%s attempt=%s/%s "
+                    "input_count=%s request_chars=%s request_bytes=%s "
+                    "estimated_tokens=%s model=%s elapsed_seconds=%.3f "
+                    "http_status=none error_type=%s",
+                    call_number,
+                    stage,
+                    attempt,
+                    MAX_TRANSIENT_HTTP_ATTEMPTS,
+                    input_count,
+                    request_character_count,
+                    request_byte_count,
+                    estimated_token_count,
+                    self.settings.model,
+                    time.perf_counter() - started,
+                    type(exc).__name__,
+                )
+                raise AIProcessingError("无法连接AI分析服务，请检查服务地址和网络连接。") from exc
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                request_logger.warning(
+                    "AI call invalid response call=%s stage=%s attempt=%s/%s "
+                    "input_count=%s request_chars=%s request_bytes=%s model=%s "
+                    "elapsed_seconds=%.3f http_status=200",
+                    call_number,
+                    stage,
+                    attempt,
+                    MAX_TRANSIENT_HTTP_ATTEMPTS,
+                    input_count,
+                    request_character_count,
+                    request_byte_count,
+                    self.settings.model,
+                    time.perf_counter() - started,
+                )
+                raise AIOutputValidationError("AI服务返回的响应不是有效JSON。") from exc
+            finally:
+                connection.close()
+
+        if response_payload is None:
+            raise AIProcessingError(
+                f"AI服务请求未返回结果（阶段：{stage}，输入数量：{input_count}）。"
+            )
+
+        content = _extract_responses_text(response_payload)
+        if not content:
+            raise AIOutputValidationError("AI服务Responses响应中缺少最终文本。")
+        return _parse_json_object(content)
+
+    def _create_connection(self, parsed_endpoint) -> HTTPConnection:
         if parsed_endpoint.scheme == "https":
-            connection = HTTPSConnection(
+            return HTTPSConnection(
                 parsed_endpoint.hostname,
                 parsed_endpoint.port,
                 timeout=self.settings.timeout_seconds,
                 context=self.ssl_context,
             )
-        else:
-            connection = HTTPConnection(
-                parsed_endpoint.hostname,
-                parsed_endpoint.port,
-                timeout=self.settings.timeout_seconds,
-            )
-        try:
-            connection.request("POST", request_path, body=encoded_body, headers=headers)
-            response = connection.getresponse()
-            status_code = response.status
-            response_body = response.read()
-            if not 200 <= status_code < 300:
-                raise _CompanyAIHTTPError(status_code, response_body)
-            response_payload = json.loads(response_body.decode("utf-8"))
-        except _CompanyAIHTTPError as exc:
-            message = "请检查服务地址、API Key和模型名称。"
-            try:
-                error_payload = json.loads(exc.response_body.decode("utf-8"))
-                api_message = error_payload.get("error", {}).get("message")
-                if api_message:
-                    message = _redact_secret(str(api_message), self.settings.api_key)[:300]
-            except (UnicodeError, json.JSONDecodeError, AttributeError):
-                pass
-            raise AIProcessingError(
-                f"AI服务请求失败（HTTP {exc.status_code}）：{message}"
-            ) from exc
-        except (OSError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
-            raise AIProcessingError("无法连接AI分析服务，请检查服务地址和网络连接。") from exc
-        except (UnicodeError, json.JSONDecodeError) as exc:
-            raise AIOutputValidationError("AI服务返回的响应不是有效JSON。") from exc
-        finally:
-            connection.close()
-
-        try:
-            content = response_payload["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            raise AIOutputValidationError("AI服务响应缺少choices[0].message.content。") from None
-        if isinstance(content, list):
-            content = "".join(
-                str(item.get("text", "")) if isinstance(item, dict) else str(item)
-                for item in content
-            )
-        if isinstance(content, dict):
-            return content
-        return _parse_json_object(str(content))
+        return HTTPConnection(
+            parsed_endpoint.hostname,
+            parsed_endpoint.port,
+            timeout=self.settings.timeout_seconds,
+        )
 
 
 class _CompanyAIHTTPError(Exception):
@@ -324,6 +614,13 @@ def _create_system_ssl_context() -> ssl.SSLContext:
 
 def _redact_secret(message: str, api_key: str) -> str:
     return message.replace(api_key, "***REDACTED***") if api_key else message
+
+
+def _redact_sensitive(message: str, *secrets: str) -> str:
+    redacted = message
+    for secret in secrets:
+        redacted = _redact_secret(redacted, secret)
+    return redacted
 
 
 def _parse_json_object(content: str) -> dict:
@@ -519,9 +816,13 @@ class OpenAIUnknownIssueAIProvider:
         settings: UnknownIssueAISettings,
         *,
         client: OpenAICompatibleChatClient | None = None,
+        local_retriever: KnowledgeCandidateRetriever | None = None,
     ) -> None:
         self.settings = settings
         self.client = client or OpenAICompatibleChatClient(settings)
+        self.local_retriever = local_retriever or KnowledgeCandidateRetriever(
+            settings.local_retrieval
+        )
 
     @classmethod
     def from_environment(cls) -> "OpenAIUnknownIssueAIProvider":
@@ -553,7 +854,12 @@ class OpenAIUnknownIssueAIProvider:
                 for row in rows
             ],
         }
-        result = self.client.complete_json(system_prompt=system_prompt, user_payload=payload)
+        result = self.client.complete_json(
+            system_prompt=system_prompt,
+            user_payload=payload,
+            stage="首次问题清洗/归并",
+            input_count=len(rows),
+        )
         decisions = _parse_classification_result(result)
         rows_by_order = {row.source_order: row for row in rows}
 
@@ -622,17 +928,19 @@ class OpenAIUnknownIssueAIProvider:
                 if source_order in group.source_orders
             ]
             logger.warning(
-                "AI duplicate source_order=%s question=%s candidate_groups=%s",
+                "AI duplicate source_order=%s question_chars=%s "
+                "candidate_group_indexes=%s candidate_group_count=%s",
                 source_order,
-                row.question,
-                json.dumps(candidate_groups, ensure_ascii=False),
+                len(row.question),
+                [item["group_index"] for item in candidate_groups],
+                len(candidate_groups),
             )
         for source_order in integrity.missing_orders:
             row = rows_by_order[source_order]
             logger.warning(
-                "AI missing source_order=%s question=%s",
+                "AI missing source_order=%s question_chars=%s",
                 source_order,
-                row.question,
+                len(row.question),
             )
 
     def _resolve_duplicate_source(
@@ -667,7 +975,12 @@ disposition只能是：高频疑似新增问题、需人工确认、低价值问
             },
             "candidate_groups": candidate_groups,
         }
-        result = self.client.complete_json(system_prompt=system_prompt, user_payload=payload)
+        result = self.client.complete_json(
+            system_prompt=system_prompt,
+            user_payload=payload,
+            stage="duplicate冲突处理",
+            input_count=1,
+        )
         returned_order = _required_int(result.get("source_order"), "conflict.source_order")
         if returned_order != row.source_order:
             raise AIOutputValidationError(
@@ -717,7 +1030,12 @@ action只能是existing或new。disposition只能是：高频疑似新增问题�
                 for index, group in enumerate(groups, start=1)
             ],
         }
-        result = self.client.complete_json(system_prompt=system_prompt, user_payload=payload)
+        result = self.client.complete_json(
+            system_prompt=system_prompt,
+            user_payload=payload,
+            stage="missing补漏",
+            input_count=len(rows),
+        )
         assignments = _required_list(result, "assignments")
         expected = {row.source_order for row in rows}
         parsed: dict[int, dict] = {}
@@ -764,6 +1082,82 @@ action只能是existing或new。disposition只能是：高频疑似新增问题�
         knowledge_items: Sequence[KnowledgeBaseItem],
     ) -> tuple[KnowledgeBaseItem, ...]:
         system_prompt = f"""你是医院FAQ语义检索助手。根据用户问题，从知识库目录中选择最可能回答该问题的候选，最多{self.settings.candidate_limit}条。重点判断核心意图、检查或服务类型、人群、院区和办理条件；不要只按字面相似。只输出JSON对象：{{"candidate_orders":[0,1]}}。候选序号必须来自输入source_order；即使没有完全匹配，也应返回最相关的弱候选，确实完全无关时可以返回空列表。"""
+        batches = self._partition_knowledge_catalog(
+            issue,
+            knowledge_items,
+            system_prompt=system_prompt,
+        )
+        if len(batches) == 1:
+            return self._select_candidates_from_catalog(
+                issue,
+                batches[0],
+                system_prompt=system_prompt,
+                stage="知识库匹配-候选检索",
+            )
+
+        request_logger.info(
+            "AI knowledge catalog batching item_count=%s batch_count=%s "
+            "byte_budget=%s",
+            len(knowledge_items),
+            len(batches),
+            KNOWLEDGE_CATALOG_BATCH_BYTE_BUDGET,
+        )
+        shortlisted: list[KnowledgeBaseItem] = []
+        seen: set[int] = set()
+        for batch_index, batch in enumerate(batches, start=1):
+            selected = self._select_candidates_from_catalog(
+                issue,
+                batch,
+                system_prompt=system_prompt,
+                stage=f"知识库匹配-候选检索分批{batch_index}/{len(batches)}",
+            )
+            for item in selected:
+                if item.source_order not in seen:
+                    shortlisted.append(item)
+                    seen.add(item.source_order)
+
+        if len(shortlisted) <= self.settings.candidate_limit:
+            return tuple(shortlisted)
+        return self._select_candidates_from_catalog(
+            issue,
+            shortlisted,
+            system_prompt=system_prompt,
+            stage="知识库匹配-候选汇总",
+        )
+
+    def _partition_knowledge_catalog(
+        self,
+        issue: GroupedIssue,
+        knowledge_items: Sequence[KnowledgeBaseItem],
+        *,
+        system_prompt: str,
+    ) -> tuple[tuple[KnowledgeBaseItem, ...], ...]:
+        batches: list[tuple[KnowledgeBaseItem, ...]] = []
+        current: list[KnowledgeBaseItem] = []
+        for item in knowledge_items:
+            candidate = [*current, item]
+            payload = self._knowledge_candidate_payload(issue, candidate)
+            request_bytes = len(system_prompt.encode("utf-8")) + len(
+                json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            )
+            if current and request_bytes > KNOWLEDGE_CATALOG_BATCH_BYTE_BUDGET:
+                batches.append(tuple(current))
+                current = [item]
+            else:
+                current = candidate
+        if current:
+            batches.append(tuple(current))
+        return tuple(batches) or (tuple(),)
+
+    @staticmethod
+    def _knowledge_candidate_payload(
+        issue: GroupedIssue,
+        knowledge_items: Sequence[KnowledgeBaseItem],
+    ) -> dict[str, object]:
         payload = {
             "issue": {
                 "standard_question": issue.standard_question,
@@ -781,7 +1175,23 @@ action只能是existing或new。disposition只能是：高频疑似新增问题�
                 for item in knowledge_items
             ],
         }
-        result = self.client.complete_json(system_prompt=system_prompt, user_payload=payload)
+        return payload
+
+    def _select_candidates_from_catalog(
+        self,
+        issue: GroupedIssue,
+        knowledge_items: Sequence[KnowledgeBaseItem],
+        *,
+        system_prompt: str,
+        stage: str,
+    ) -> tuple[KnowledgeBaseItem, ...]:
+        payload = self._knowledge_candidate_payload(issue, knowledge_items)
+        result = self.client.complete_json(
+            system_prompt=system_prompt,
+            user_payload=payload,
+            stage=stage,
+            input_count=len(knowledge_items),
+        )
         requested_orders = [
             _required_int(value, "candidate_orders")
             for value in _required_list(result, "candidate_orders")
@@ -805,7 +1215,13 @@ action只能是existing或new。disposition只能是：高频疑似新增问题�
         issue: GroupedIssue,
         knowledge_items: Sequence[KnowledgeBaseItem],
     ) -> Sequence[AIMatchCandidate]:
-        selected = self._select_knowledge_candidates(issue, knowledge_items)
+        local_result = None
+        if self.settings.retrieval_mode in {"local_hybrid", "shadow"}:
+            local_result = self.local_retriever.retrieve(issue, knowledge_items)
+        if self.settings.retrieval_mode == "local_hybrid":
+            selected = local_result.candidates if local_result is not None else ()
+        else:
+            selected = self._select_knowledge_candidates(issue, knowledge_items)
         system_prompt = """你是医院知识库匹配审核助手。判断现有答案是否真正回答用户问题，而不是只判断文字相似。不得虚构医院事实。只输出JSON对象。
 
 每个候选按四项离散锚点评分：
@@ -834,7 +1250,12 @@ action只能是existing或new。disposition只能是：高频疑似新增问题�
                 for item in selected
             ],
         }
-        result = self.client.complete_json(system_prompt=system_prompt, user_payload=payload)
+        result = self.client.complete_json(
+            system_prompt=system_prompt,
+            user_payload=payload,
+            stage="知识库匹配-候选评分",
+            input_count=len(selected),
+        )
         candidates: list[AIMatchCandidate] = []
         selected_orders = {item.source_order for item in selected}
         for index, item in enumerate(_required_list(result, "candidates"), start=1):
@@ -859,6 +1280,25 @@ action只能是existing或new。disposition只能是：高频疑似新增问题�
                     suggested_action=str(item.get("suggested_action", "")),
                     confirmation_point=str(item.get("confirmation_point", "")),
                 )
+            )
+        if self.settings.retrieval_mode == "shadow" and local_result is not None:
+            local_positions = {
+                item.source_order: rank
+                for rank, item in enumerate(local_result.candidates, start=1)
+            }
+            official_orders = [
+                candidate.knowledge_source_order
+                for candidate in candidates
+                if candidate.knowledge_source_order is not None
+            ]
+            request_logger.info(
+                "Local retrieval shadow issue_id=%s candidate_count=%s "
+                "official_top1_rank=%s official_top3_recalled=%s official_candidate_ranks=%s",
+                issue.issue_id,
+                len(local_result.candidates),
+                local_positions.get(official_orders[0]) if official_orders else None,
+                all(order in local_positions for order in official_orders[:3]),
+                [local_positions.get(order) for order in official_orders[:3]],
             )
         return tuple(candidates)
 
@@ -886,7 +1326,12 @@ action只能是existing或new。disposition只能是：高频疑似新增问题�
                 "reason": primary.reason,
             },
         }
-        result = self.client.complete_json(system_prompt=system_prompt, user_payload=payload)
+        result = self.client.complete_json(
+            system_prompt=system_prompt,
+            user_payload=payload,
+            stage="其他-新增FAQ候选判断",
+            input_count=1,
+        )
         return AINewFAQReview(
             is_universal=_required_bool(result.get("is_universal"), "is_universal"),
             is_repeatable=_required_bool(result.get("is_repeatable"), "is_repeatable"),

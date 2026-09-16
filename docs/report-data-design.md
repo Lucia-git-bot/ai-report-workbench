@@ -29,7 +29,7 @@ report-data
 ├─ basicInfo                     客户、周期、源文件
 ├─ callOverview                  通话总览、日趋势、环比
 ├─ answerWithin20Seconds         20秒接通率
-├─ satisfaction                 满意度（仅参评数、好评数）
+├─ satisfaction                 本期与上期满意度（参评数、好评数、好评率）
 ├─ aiAutoResolution              AI全自动解决率、日/月趋势
 ├─ hotIntents                    热门意图Top20、Top3、长尾
 ├─ knowledgeBase                 知识库总量、变更数、完整明细
@@ -153,8 +153,12 @@ report-data
 |---|---|---|---|---|---|---|
 | `satisfaction.responseCount` | integer/null | 参评数 | `极联云+AI` / `参评数` | 否 | — | 是 |
 | `satisfaction.positiveCount` | integer/null | 好评数 | `极联云+AI` / `好评数` | 否 | — | 是 |
+| `satisfaction.positiveRate` | number/null | 本期好评率 | 上述两项 | 是 | 好评数 ÷ 参评数 | 是 |
+| `satisfaction.previousResponseCount` | integer/null | 上期参评数 | 上一 confirmed 周期 `satisfaction.responseCount` | 否 | — | 是 |
+| `satisfaction.previousPositiveCount` | integer/null | 上期好评数 | 上一 confirmed 周期 `satisfaction.positiveCount` | 否 | — | 是 |
+| `satisfaction.previousPositiveRate` | number/null | 上期好评率 | 上述两项 | 是 | 上期好评数 ÷ 上期参评数 | 是 |
 
-V1 不保存邀评数、邀评率、参评率或好评率，避免超出已确认范围。
+V1 不保存邀评数、邀评率或参评率；好评率仅由已确认的参评数与好评数计算。
 
 ### 4.7 AI全自动解决率
 
@@ -209,8 +213,8 @@ V1 不保存邀评数、邀评率、参评率或好评率，避免超出已确�
 | `knowledgeBase.items[].originalAnswer` | string/null | 原始答案 | `Sheet1` / `回复答案` | 否 | 不改写；合并单元格组需在读取层正确关联 | 是 |
 | `knowledgeBase.items[].status` | string/null | 原始状态 | 可选 `状态` 字段 | 否 | 缺失时为 `null` | 是 |
 | `knowledgeBase.items[].remark` | string/null | 原始备注 | 可选 `备注` 字段 | 否 | 缺失时为 `null` | 是 |
-| `knowledgeBase.items[].isNew` | boolean | 是否本期新增 | `status`、`remark` | 是 | 任一字段包含“新增”时为 `true`，否则为 `false` | 否 |
-| `knowledgeBase.items[].isAdjusted` | boolean | 是否本期调整 | `status`、`remark` | 是 | 任一字段包含“调整”时为 `true`，否则为 `false` | 否 |
+| `knowledgeBase.items[].isNew` | boolean | 是否本期新增 | 状态、备注、变更标记或状态备注列 | 是 | 任一标记列包含“新增”时为 `true`，否则为 `false` | 否 |
+| `knowledgeBase.items[].isAdjusted` | boolean | 是否本期调整 | 状态、备注、变更标记或状态备注列 | 是 | 任一标记列包含“调整”时为 `true`，否则为 `false` | 否 |
 
 当前同仁医院知识库只有 `序号`、`意图名称`、`回复答案`，没有状态和备注。因此本次材料只能可靠得到总条数；新增数和调整数为0，明细中的 `status`、`remark` 为 `null`，两个布尔标记为 `false`。
 
@@ -252,7 +256,7 @@ V1 不保存邀评数、邀评率、参评率或好评率，避免超出已确�
 | 20秒接通率指标 | `answerWithin20Seconds.within20SecondsCalls`、`denominatorManualCalls`、`currentRate`、`displayText` |
 | 20秒接通率日趋势 | `answerWithin20Seconds.dailyTrend[]` |
 | 平均通话时长 | `callOverview.summary.averageCallDurationSeconds` |
-| 满意度 | `satisfaction.responseCount`、`satisfaction.positiveCount` |
+| 满意度 | `satisfaction.responseCount`、`positiveCount`、`positiveRate`、`previousResponseCount`、`previousPositiveCount`、`previousPositiveRate` |
 | 呼出指标 | `outboundCalls`、`outboundAnsweredCalls`、`outboundAnswerRate` |
 | 呼出日趋势 | `dailyTrend[].date`、`outboundCalls`、`outboundAnsweredCalls`、`outboundAnswerRate` |
 | 通话环比标签 | `callOverview.weekOverWeek[]` 中对应 `metricKey` 的 `displayText`、`direction` |
@@ -298,6 +302,8 @@ V1 不保存邀评数、邀评率、参评率或好评率，避免超出已确�
 | `serviceDuration.averageDuration.current` | `callOverview.summary.averageCallDurationSeconds` |
 | `serviceDuration.satisfaction.currentReviews` | `satisfaction.responseCount` |
 | `serviceDuration.satisfaction.currentPositive` | `satisfaction.positiveCount` |
+| `serviceDuration.satisfaction.previousReviews` | `satisfaction.previousResponseCount` |
+| `serviceDuration.satisfaction.previousPositive` | `satisfaction.previousPositiveCount` |
 | `serviceOutbound.daily[].total` | `callOverview.dailyTrend[].outboundCalls` |
 | `serviceOutbound.daily[].connected` | `callOverview.dailyTrend[].outboundAnsweredCalls` |
 | `serviceOutbound.daily[].rate` | `callOverview.dailyTrend[].outboundAnswerRate` |
