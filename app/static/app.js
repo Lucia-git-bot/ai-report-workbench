@@ -45,6 +45,12 @@ const CLEAN_REQUIRED_FILES = [
   ["serviceAi", "本期极联云+AI数据"],
   ["aiStatistics", "本期AI统计详情"],
 ];
+const KONGTONG_CLEAN_REQUIRED_FILES = [
+  ["inbound", "呼入统计报表"],
+  ["outbound", "呼出统计报表"],
+  ["ai", "AI智能客服数据"],
+  ["im", "IM会话源数据"],
+];
 const state = {
   contextKey: null,
   current: null,
@@ -100,6 +106,16 @@ const reportState = {
   isGenerating: false,
 };
 
+const monthlyReportState = {
+  periodKey: "",
+  requestSequence: 0,
+  modules: {
+    dataCleaning: { status: "missing", updatedAt: null },
+    hotIntent: { status: "missing", updatedAt: null },
+    unknownIssue: { status: "missing", updatedAt: null },
+  },
+};
+
 const cleaningState = {
   callDetail: null,
   serviceAi: null,
@@ -111,6 +127,20 @@ const cleaningState = {
   historyFile: null,
   historyRequired: false,
   isInitializingHistory: false,
+  isCleaning: false,
+  isConfirming: false,
+  lastPayload: null,
+};
+
+const kongtongCleaningState = {
+  periodKey: "",
+  inbound: null,
+  outbound: null,
+  ai: null,
+  im: null,
+  status: "empty",
+  confirmedAt: null,
+  lastPayload: null,
   isCleaning: false,
   isConfirming: false,
 };
@@ -148,11 +178,15 @@ const reportResultPlaceholder = document.querySelector("#report-result-placehold
 const reportGenerationResults = document.querySelector("#report-generation-results");
 const reportNewQuestions = document.querySelector("#report-new-questions");
 const reportAiReadAction = document.querySelector("#report-ai-read-action");
+const monthlyReportPeriodKey = document.querySelector("#monthly-report-period-key");
+const monthlyReportGenerateButton = document.querySelector("#monthly-report-generate-button");
 const cleanStartButton = document.querySelector("#clean-start-button");
 const cleanConfirmButton = document.querySelector("#clean-confirm-button");
 const cleanMonthlyAiMonth = document.querySelector("#clean-monthly-ai-month");
 const cleanMonthlyAiRate = document.querySelector("#clean-monthly-ai-rate");
 const cleanMonthlyAiError = document.querySelector("#clean-monthly-ai-error");
+const kongtongCleanPeriodKey = document.querySelector("#kongtong-clean-period-key");
+const kongtongCleanConfirmButton = document.querySelector("#kongtong-clean-confirm-button");
 const historyDataFile = document.querySelector("#history-data-file");
 const historyInitializeButton = document.querySelector("#history-initialize-button");
 const historyInitializationError = document.querySelector("#history-initialization-error");
@@ -179,15 +213,23 @@ function navigate(viewName) {
   document.querySelector("#view-hot-intent").classList.toggle("active", isHotIntent);
   document.querySelector("#view-unknown-question").classList.toggle("active", isUnknownQuestion);
   document.querySelector("#view-weekly-report").classList.toggle("active", isWeeklyReport);
-  document.querySelector("#breadcrumb-current").textContent = meta.title;
+  document.querySelector("#breadcrumb-current").textContent = isWeeklyReport && isKongtongMonthlyReportMode()
+    ? "月报生成" : meta.title;
   document.querySelector("#help-button").hidden = !isHotIntent;
   if (isHotIntent) {
     configureHotIntentMode();
     if (!isMultiClientMonthlyMode()) loadHotIntentCycles();
     else if (isMonthlyCycleMode() && state.periodKey) loadSelectedMonthlyHotIntentResult();
   }
+  if (isDataCleaning) configureDataCleaningMode();
   if (isUnknownQuestion) loadUnknownCycles();
-  if (isWeeklyReport) loadReportCycles();
+  if (isWeeklyReport) {
+    configureReportGenerationMode();
+    if (isKongtongMonthlyReportMode()) {
+      if (monthlyReportState.periodKey) loadMonthlyReportDependencies();
+      else renderMonthlyReportReadiness();
+    } else loadReportCycles();
+  }
 
   if (window.location.hash !== `#${safeView}`) {
     history.replaceState(null, "", `#${safeView}`);
@@ -238,6 +280,31 @@ function isMultiClientMonthlyMode() {
 function isMonthlyCycleMode() {
   return workspaceState.customerId === "kongtong"
     && workspaceState.reportType === "monthly";
+}
+
+function isKongtongMonthlyCleaningMode() {
+  return workspaceState.customerId === "kongtong"
+    && workspaceState.reportType === "monthly";
+}
+
+function isKongtongMonthlyReportMode() {
+  return workspaceState.customerId === "kongtong"
+    && workspaceState.reportType === "monthly";
+}
+
+function configureReportGenerationMode() {
+  const monthly = isKongtongMonthlyReportMode();
+  document.querySelectorAll("[data-report-weekly-only]").forEach((element) => {
+    element.hidden = monthly;
+  });
+  document.querySelectorAll("[data-report-monthly-only]").forEach((element) => {
+    element.hidden = !monthly;
+  });
+  document.querySelector("#weekly-report-title").textContent = monthly ? "月报生成" : "周报生成";
+  document.querySelectorAll('[data-feature="report_generation"]').forEach((element) => {
+    const title = element.matches(".nav-item") ? element.querySelector("span:nth-child(2)") : element.querySelector("b");
+    if (title) title.textContent = monthly ? "月报生成" : "周报生成";
+  });
 }
 
 function configureHotIntentMode() {
@@ -302,9 +369,11 @@ function applyWorkspaceConfiguration({ keepCurrentView = true } = {}) {
   document.querySelectorAll("[data-feature]").forEach((element) => {
     element.hidden = !workspaceState.features.has(element.dataset.feature);
   });
-  document.querySelector("#weekly-report-title").textContent = "周报生成";
+  configureReportGenerationMode();
   document.querySelector("#home-context-summary").textContent = `${customer.name} · ${REPORT_TYPE_LABELS[workspaceState.reportType] || ""}`;
   if ((window.location.hash.slice(1) || "home") === "hot-intent") configureHotIntentMode();
+  if ((window.location.hash.slice(1) || "home") === "data-cleaning") configureDataCleaningMode();
+  if ((window.location.hash.slice(1) || "home") === "weekly-report") configureReportGenerationMode();
 
   const currentView = window.location.hash.slice(1) || "home";
   if (keepCurrentView && !isViewAvailable(currentView)) navigate("home");
@@ -1700,6 +1769,356 @@ function cleanMonthlyUpdate() {
   return { valid: true, month, rate: rateText, message: "" };
 }
 
+function configureDataCleaningMode() {
+  const monthly = isKongtongMonthlyCleaningMode();
+  const customer = customerById(workspaceState.customerId);
+  document.querySelectorAll("[data-cleaning-weekly-only]").forEach((element) => {
+    element.classList.toggle("cleaning-mode-hidden", monthly);
+  });
+  document.querySelectorAll("[data-cleaning-monthly-only]").forEach((element) => {
+    element.hidden = !monthly;
+  });
+  document.querySelector("#data-cleaning-context").textContent = `${customer?.name || workspaceState.customerId} · ${REPORT_TYPE_LABELS[workspaceState.reportType] || ""}`;
+  document.querySelector("#data-cleaning-description").textContent = monthly
+    ? "将4份月度原始数据自动整理为可审核、可确认的标准月度数据。"
+    : "将三份本期原始数据整理为可审核、可确认的标准周期数据。";
+  document.querySelector("#clean-files-step-copy").textContent = monthly
+    ? "选择月份并准备4份原始数据"
+    : "准备三份本期原始数据";
+  document.querySelector("#clean-upload-title").textContent = monthly ? "上传月度源文件" : "上传本期源文件";
+  document.querySelector("#clean-upload-copy").textContent = monthly
+    ? "请选择报告月份并上传4份原始数据，支持 XLS / XLSX"
+    : "只需三份原始数据，支持 XLS / XLSX";
+  document.querySelector("#clean-review-results").hidden = monthly || !cleaningState.lastPayload;
+  document.querySelector("#kongtong-clean-review-results").hidden = !monthly || !kongtongCleaningState.lastPayload;
+  setCleaningError();
+  if (monthly) {
+    if (kongtongCleaningState.lastPayload) renderKongtongCleanReview(kongtongCleaningState.lastPayload);
+    else resetKongtongCleanReview();
+    updateKongtongCleaningReadiness();
+    if (kongtongCleaningState.periodKey) loadKongtongCleaningResult();
+  } else {
+    if (cleaningState.lastPayload) renderCleanReview(cleaningState.lastPayload);
+    else resetCleanReview();
+    updateCleaningReadiness();
+  }
+}
+
+function formatCleanPercent(value) {
+  return value === null || value === undefined ? "—" : `${(Number(value) * 100).toFixed(1)}%`;
+}
+
+function formatCleaningMonth(periodKey) {
+  const match = /^(\d{4})-(\d{2})$/.exec(periodKey || "");
+  return match ? `${match[1]}年${Number(match[2])}月` : periodKey || "—";
+}
+
+function resetKongtongCleanReview({ message = "选择报告月份并上传4份源数据后开始自动清洗。" } = {}) {
+  kongtongCleaningState.status = "empty";
+  kongtongCleaningState.confirmedAt = null;
+  kongtongCleaningState.lastPayload = null;
+  document.querySelector("#clean-review-placeholder").hidden = false;
+  document.querySelector("#clean-review-placeholder b").textContent = "等待清洗结果";
+  document.querySelector("#clean-review-placeholder p").textContent = message;
+  document.querySelector("#clean-review-results").hidden = true;
+  document.querySelector("#kongtong-clean-review-results").hidden = true;
+  const badge = document.querySelector("#clean-review-badge");
+  badge.textContent = "尚未清洗";
+  badge.dataset.status = "empty";
+  kongtongCleanConfirmButton.hidden = false;
+  kongtongCleanConfirmButton.disabled = true;
+  kongtongCleanConfirmButton.querySelector("span").textContent = "确认保存";
+  setCleanWorkflow("files");
+}
+
+function clearKongtongCleanFiles() {
+  KONGTONG_CLEAN_REQUIRED_FILES.forEach(([kind]) => {
+    kongtongCleaningState[kind] = null;
+    const zone = document.querySelector(`[data-kongtong-clean-dropzone="${kind}"]`);
+    zone.classList.remove("has-file");
+    zone.querySelector("input").value = "";
+    zone.querySelector(".drop-empty").hidden = false;
+    zone.querySelector(".file-selected").hidden = true;
+  });
+}
+
+function setKongtongCleanFile(kind, file) {
+  if (!file || kongtongCleaningState.isCleaning || kongtongCleaningState.isConfirming) return;
+  if (kongtongCleaningState.status === "confirmed") {
+    const zone = document.querySelector(`[data-kongtong-clean-dropzone="${kind}"]`);
+    zone.querySelector("input").value = "";
+    return setCleaningError("该月份数据清洗结果已确认，如需重新处理，需要先进入重新编辑流程。");
+  }
+  if (!isValidExcel(file)) return setCleaningError("仅支持 XLS / XLSX Excel 文件。");
+  if (file.size > 50 * 1024 * 1024) return setCleaningError("单个Excel文件不能超过50 MB。");
+  resetKongtongCleanReview();
+  setCleaningError();
+  kongtongCleaningState[kind] = file;
+  const zone = document.querySelector(`[data-kongtong-clean-dropzone="${kind}"]`);
+  zone.classList.add("has-file");
+  zone.querySelector(".drop-empty").hidden = true;
+  zone.querySelector(".file-selected").hidden = false;
+  zone.querySelector(".file-name").textContent = file.name;
+  zone.querySelector(".file-size").textContent = `${formatSize(file.size)} · 已选择，待清洗`;
+  updateKongtongCleaningReadiness();
+}
+
+function clearKongtongCleanFile(kind) {
+  if (kongtongCleaningState.isCleaning || kongtongCleaningState.isConfirming || kongtongCleaningState.status === "confirmed") return;
+  resetKongtongCleanReview();
+  kongtongCleaningState[kind] = null;
+  const zone = document.querySelector(`[data-kongtong-clean-dropzone="${kind}"]`);
+  zone.classList.remove("has-file");
+  zone.querySelector("input").value = "";
+  zone.querySelector(".drop-empty").hidden = false;
+  zone.querySelector(".file-selected").hidden = true;
+  setCleaningError();
+  updateKongtongCleaningReadiness();
+}
+
+function updateKongtongCleaningReadiness() {
+  const selected = KONGTONG_CLEAN_REQUIRED_FILES.reduce(
+    (count, [kind]) => count + Number(Boolean(kongtongCleaningState[kind])), 0,
+  );
+  const periodReady = /^\d{4}-(0[1-9]|1[0-2])$/.test(kongtongCleaningState.periodKey);
+  const allReady = selected === KONGTONG_CLEAN_REQUIRED_FILES.length;
+  document.querySelector("#clean-file-readiness").innerHTML = `<span>${selected} / 4</span> 项文件已选择`;
+  const periodRequirement = document.querySelector('[data-kongtong-clean-requirement="period"]');
+  periodRequirement.classList.toggle("done", periodReady);
+  periodRequirement.querySelector("i").innerHTML = periodReady ? CHECK_ICON : "";
+  periodRequirement.querySelector("em").textContent = periodReady ? formatCleaningMonth(kongtongCleaningState.periodKey) : "待选择";
+  KONGTONG_CLEAN_REQUIRED_FILES.forEach(([kind]) => {
+    const complete = Boolean(kongtongCleaningState[kind]);
+    const item = document.querySelector(`[data-kongtong-clean-requirement="${kind}"]`);
+    item.classList.toggle("done", complete);
+    item.querySelector("i").innerHTML = complete ? CHECK_ICON : "";
+    item.querySelector("em").textContent = complete ? "已选择" : "待选择";
+  });
+  const confirmed = kongtongCleaningState.status === "confirmed";
+  const busy = kongtongCleaningState.isCleaning || kongtongCleaningState.isConfirming;
+  cleanStartButton.disabled = !periodReady || !allReady || confirmed || busy;
+  const label = cleanStartButton.querySelector("span");
+  if (kongtongCleaningState.isCleaning) label.textContent = "正在清洗…";
+  else if (confirmed) label.textContent = "该月份已确认";
+  else if (allReady && periodReady) label.textContent = kongtongCleaningState.status === "draft" ? "重新自动清洗" : "自动清洗";
+  else if (!periodReady) label.textContent = "请先选择报告月份";
+  else label.textContent = "请先选择四份文件";
+  document.querySelectorAll("[data-kongtong-clean-dropzone] input, [data-kongtong-clean-dropzone] .remove-file").forEach((element) => {
+    element.disabled = busy || confirmed;
+  });
+  kongtongCleanConfirmButton.disabled = confirmed || kongtongCleaningState.status !== "draft" || busy;
+  if (kongtongCleaningState.status === "empty") {
+    const card = document.querySelector("#clean-status-card");
+    card.dataset.status = allReady && periodReady ? "ready" : "empty";
+    document.querySelector("#clean-status-title").textContent = allReady && periodReady ? "文件已准备" : "等待上传";
+    document.querySelector("#clean-status-copy").textContent = allReady && periodReady ? "可以开始自动清洗" : "请选择报告月份和4份源文件";
+  }
+}
+
+function renderKongtongDailyRows(target, rows, columns) {
+  target.innerHTML = rows.map((row) => {
+    const missing = row.source_record_present === false;
+    const dateCell = `${escapeHtml(row.date)}${missing ? '<small class="clean-source-note">源数据无记录，已按0补齐</small>' : ""}`;
+    const values = columns.map(({ key, type = "number" }) => (
+      type === "rate" ? formatCleanPercent(row[key]) : formatNumber(row[key])
+    ));
+    return `<tr${missing ? ' class="source-missing"' : ""}><td>${dateCell}</td>${values.map((value) => `<td>${value}</td>`).join("")}</tr>`;
+  }).join("");
+}
+
+function renderKongtongCleanReview(payload) {
+  const data = payload.data;
+  const inbound = data.inbound.monthly;
+  const outbound = data.outbound.monthly;
+  const ai = data.ai.monthly;
+  const im = data.im.monthly;
+  kongtongCleaningState.periodKey = payload.period_key;
+  kongtongCleanPeriodKey.value = payload.period_key;
+  kongtongCleaningState.status = payload.status;
+  kongtongCleaningState.confirmedAt = payload.confirmed_at;
+  kongtongCleaningState.lastPayload = payload;
+  document.querySelector("#clean-review-placeholder").hidden = true;
+  document.querySelector("#clean-review-results").hidden = true;
+  document.querySelector("#kongtong-clean-review-results").hidden = false;
+  document.querySelector("#kongtong-clean-review-period").textContent = formatCleaningMonth(payload.period_key);
+  document.querySelector("#kongtong-clean-review-confirmed-at").textContent = payload.confirmed_at || "待确认";
+  document.querySelector("#kongtong-clean-inbound-metrics").innerHTML = [
+    ["呼入总量", formatNumber(inbound.total_calls)],
+    ["人工接通量", formatNumber(inbound.human_answered_calls)],
+    ["人工接通率", formatCleanPercent(inbound.human_answer_rate)],
+    ["30秒内接通量", formatNumber(inbound.answered_within_30_seconds)],
+    ["30秒内接通占比", formatCleanPercent(inbound.answered_within_30_seconds_rate)],
+  ].map(([label, value]) => metricCard(label, value)).join("");
+  document.querySelector("#kongtong-clean-outbound-metrics").innerHTML = [
+    ["呼出总量", formatNumber(outbound.total_calls)],
+    ["呼出成功量", formatNumber(outbound.successful_calls)],
+    ["呼出成功率", formatCleanPercent(outbound.success_rate)],
+  ].map(([label, value]) => metricCard(label, value)).join("");
+  document.querySelector("#kongtong-clean-ai-metrics").innerHTML = [
+    ["AI接入会话总数", formatNumber(ai.connected_sessions)],
+    ["全自动解决会话数", formatNumber(ai.fully_resolved_sessions)],
+    ["AI自助解决率", formatCleanPercent(ai.self_service_resolution_rate)],
+  ].map(([label, value]) => metricCard(label, value)).join("");
+  document.querySelector("#kongtong-clean-im-metrics").innerHTML = [
+    ["IM会话总量", formatNumber(im.total_sessions)],
+    ["机器人会话量", formatNumber(im.robot_sessions)],
+    ["人工会话量", formatNumber(im.human_sessions)],
+    ["会话自动解决率", formatCleanPercent(im.auto_resolution_rate)],
+  ].map(([label, value]) => metricCard(label, value)).join("");
+  renderKongtongDailyRows(document.querySelector("#kongtong-clean-inbound-daily"), data.inbound.daily, [
+    { key: "total_calls" }, { key: "human_answered_calls" },
+    { key: "human_answer_rate", type: "rate" }, { key: "answered_within_30_seconds" },
+    { key: "answered_within_30_seconds_rate", type: "rate" },
+  ]);
+  renderKongtongDailyRows(document.querySelector("#kongtong-clean-outbound-daily"), data.outbound.daily, [
+    { key: "total_calls" }, { key: "successful_calls" }, { key: "success_rate", type: "rate" },
+  ]);
+  renderKongtongDailyRows(document.querySelector("#kongtong-clean-ai-daily"), data.ai.daily, [
+    { key: "connected_sessions" }, { key: "fully_resolved_sessions" },
+    { key: "self_service_resolution_rate", type: "rate" },
+  ]);
+  renderKongtongDailyRows(document.querySelector("#kongtong-clean-im-daily"), data.im.daily, [
+    { key: "total_sessions" }, { key: "robot_sessions" }, { key: "human_sessions" },
+    { key: "auto_resolution_rate", type: "rate" },
+  ]);
+  const warnings = payload.warnings || payload.validation?.warnings || [];
+  const warningPanel = document.querySelector("#kongtong-clean-warnings");
+  warningPanel.hidden = warnings.length === 0;
+  document.querySelector("#kongtong-clean-warning-title").textContent = `数据已完成清洗，但有${warnings.length}项需要注意。`;
+  document.querySelector("#kongtong-clean-warning-list").innerHTML = warnings
+    .map((warning) => `<li>${escapeHtml(warning.message || "数据需要人工注意")}</li>`).join("");
+  const confirmed = payload.status === "confirmed";
+  const badge = document.querySelector("#clean-review-badge");
+  badge.dataset.status = payload.status;
+  badge.textContent = confirmed ? "已确认" : "待确认";
+  document.querySelector("#kongtong-clean-confirm-title").textContent = confirmed ? "数据已确认" : "数据待确认";
+  document.querySelector("#kongtong-clean-confirm-copy").textContent = confirmed
+    ? `${formatCleaningMonth(payload.period_key)}数据清洗结果已确认保存。`
+    : "确认后，该月份数据才能供后续模块读取。";
+  kongtongCleanConfirmButton.disabled = confirmed;
+  kongtongCleanConfirmButton.hidden = confirmed;
+  const card = document.querySelector("#clean-status-card");
+  card.dataset.status = payload.status;
+  document.querySelector("#clean-status-title").textContent = confirmed ? "数据已确认" : "等待人工确认";
+  document.querySelector("#clean-status-copy").textContent = confirmed ? "该月份标准数据已确认保存" : "请核对下方月度及每日数据";
+  setCleanWorkflow(confirmed ? "confirmed" : "review");
+  updateKongtongCleaningReadiness();
+}
+
+async function monthlyCleaningResponseError(response) {
+  let problem = null;
+  try { problem = await response.json(); } catch (_) { /* Use fallback below. */ }
+  const detail = problem?.detail || {};
+  const context = [
+    detail.source ? `来源：${detail.source}` : "",
+    detail.date ? `日期：${detail.date}` : "",
+    detail.field ? `字段：${detail.field}` : "",
+    detail.row ? `行：${detail.row}` : "",
+  ].filter(Boolean);
+  const error = new Error(`${detail.message || "数据清洗未完成，请检查文件后重试。"}${context.length ? `（${context.join("；")}）` : ""}`);
+  error.code = detail.code || "";
+  return error;
+}
+
+async function loadKongtongCleaningResult() {
+  const periodKey = kongtongCleaningState.periodKey;
+  if (!periodKey || !isKongtongMonthlyCleaningMode()) return;
+  setCleaningError();
+  try {
+    const response = await fetch(`/api/v1/monthly-data-cleaning/${encodeURIComponent(workspaceState.customerId)}/${encodeURIComponent(workspaceState.reportType)}/${encodeURIComponent(periodKey)}`);
+    if (kongtongCleaningState.periodKey !== periodKey || !isKongtongMonthlyCleaningMode()) return;
+    if (response.status === 404) {
+      resetKongtongCleanReview({ message: `${formatCleaningMonth(periodKey)}尚未进行数据清洗，请上传4份源数据。` });
+      kongtongCleaningState.periodKey = periodKey;
+      kongtongCleanPeriodKey.value = periodKey;
+      updateKongtongCleaningReadiness();
+      return;
+    }
+    if (!response.ok) throw await monthlyCleaningResponseError(response);
+    renderKongtongCleanReview(await response.json());
+  } catch (error) {
+    if (kongtongCleaningState.periodKey !== periodKey) return;
+    setCleaningError(/fetch/i.test(error.message) ? "无法连接本地清洗服务，请确认服务正在运行。" : error.message);
+  }
+}
+
+function setKongtongCleaningBusy(isBusy) {
+  kongtongCleaningState.isCleaning = isBusy;
+  cleanStartButton.classList.toggle("loading", isBusy);
+  if (isBusy) {
+    document.querySelector("#clean-status-card").dataset.status = "cleaning";
+    document.querySelector("#clean-status-title").textContent = "正在清洗";
+    document.querySelector("#clean-status-copy").textContent = "正在读取4份源文件并保存月度草稿";
+    setCleanWorkflow("cleaning");
+  }
+  updateKongtongCleaningReadiness();
+}
+
+async function runKongtongDataCleaning() {
+  if (kongtongCleaningState.isCleaning || kongtongCleaningState.isConfirming) return;
+  if (kongtongCleaningState.status === "confirmed") {
+    return setCleaningError("该月份数据清洗结果已确认，如需重新处理，需要先进入重新编辑流程。");
+  }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(kongtongCleaningState.periodKey)) {
+    return setCleaningError("请先选择报告月份。");
+  }
+  const missing = KONGTONG_CLEAN_REQUIRED_FILES.filter(([kind]) => !kongtongCleaningState[kind]);
+  if (missing.length) return setCleaningError(`请先选择${missing.map(([, label]) => label).join("、")}。`);
+  setCleaningError();
+  setKongtongCleaningBusy(true);
+  const formData = new FormData();
+  formData.append("customer_id", workspaceState.customerId);
+  formData.append("report_type", workspaceState.reportType);
+  formData.append("period_key", kongtongCleaningState.periodKey);
+  formData.append("inbound_file", kongtongCleaningState.inbound);
+  formData.append("outbound_file", kongtongCleaningState.outbound);
+  formData.append("ai_file", kongtongCleaningState.ai);
+  formData.append("im_file", kongtongCleaningState.im);
+  try {
+    const response = await fetch("/api/v1/monthly-data-cleaning/clean", { method: "POST", body: formData });
+    if (!response.ok) throw await monthlyCleaningResponseError(response);
+    renderKongtongCleanReview(await response.json());
+    showToast("数据清洗完成，请核对月度及每日数据后确认保存。");
+  } catch (error) {
+    document.querySelector("#clean-status-card").dataset.status = "error";
+    document.querySelector("#clean-status-title").textContent = "清洗失败";
+    document.querySelector("#clean-status-copy").textContent = "请根据具体错误检查月份或源文件";
+    setCleaningError(/fetch/i.test(error.message) ? "无法连接本地清洗服务，请确认服务正在运行。" : error.message);
+  } finally {
+    setKongtongCleaningBusy(false);
+  }
+}
+
+async function confirmKongtongCleanData() {
+  if (kongtongCleaningState.status !== "draft" || kongtongCleaningState.isConfirming) return;
+  kongtongCleaningState.isConfirming = true;
+  kongtongCleanConfirmButton.disabled = true;
+  kongtongCleanConfirmButton.querySelector("span").textContent = "正在确认…";
+  setCleaningError();
+  try {
+    const response = await fetch("/api/v1/monthly-data-cleaning/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: workspaceState.customerId,
+        report_type: workspaceState.reportType,
+        period_key: kongtongCleaningState.periodKey,
+      }),
+    });
+    if (!response.ok) throw await monthlyCleaningResponseError(response);
+    const payload = await response.json();
+    renderKongtongCleanReview(payload);
+    showToast(`${formatCleaningMonth(payload.period_key)}数据清洗结果已确认保存。`);
+  } catch (error) {
+    setCleaningError(/fetch/i.test(error.message) ? "无法连接本地确认服务，请确认服务正在运行。" : error.message);
+    kongtongCleanConfirmButton.disabled = false;
+    kongtongCleanConfirmButton.querySelector("span").textContent = "确认保存";
+  } finally {
+    kongtongCleaningState.isConfirming = false;
+    updateKongtongCleaningReadiness();
+  }
+}
+
 function setCleanWorkflow(stage) {
   const order = ["files", "cleaning", "review", "confirmed"];
   const activeIndex = order.indexOf(stage);
@@ -1715,8 +2134,10 @@ function resetCleanReview() {
   cleaningState.startDate = null;
   cleaningState.endDate = null;
   cleaningState.status = "empty";
+  cleaningState.lastPayload = null;
   document.querySelector("#clean-review-placeholder").hidden = false;
   document.querySelector("#clean-review-results").hidden = true;
+  document.querySelector("#kongtong-clean-review-results").hidden = true;
   document.querySelector("#clean-review-badge").textContent = "尚未清洗";
   document.querySelector("#clean-review-badge").dataset.status = "empty";
   setCleanWorkflow("files");
@@ -1755,6 +2176,7 @@ function clearCleanFile(kind) {
 }
 
 function updateCleaningReadiness() {
+  if (isKongtongMonthlyCleaningMode()) return updateKongtongCleaningReadiness();
   const selected = CLEAN_REQUIRED_FILES.reduce((count, [kind]) => count + Number(Boolean(cleaningState[kind])), 0);
   const allReady = selected === CLEAN_REQUIRED_FILES.length;
   const monthly = cleanMonthlyUpdate();
@@ -1809,8 +2231,10 @@ function renderCleanReview(payload) {
   cleaningState.startDate = payload.report_period.startDate;
   cleaningState.endDate = payload.report_period.endDate;
   cleaningState.status = payload.status;
+  cleaningState.lastPayload = payload;
   document.querySelector("#clean-review-placeholder").hidden = true;
   document.querySelector("#clean-review-results").hidden = false;
+  document.querySelector("#kongtong-clean-review-results").hidden = true;
   document.querySelector("#clean-review-client").textContent = payload.client;
   document.querySelector("#clean-review-period").textContent = payload.report_period.displayText;
   document.querySelector("#clean-review-confirmed-at").textContent = payload.confirmed_at || "待确认";
@@ -1876,6 +2300,7 @@ function setCleaningBusy(isBusy) {
 }
 
 async function runDataCleaning() {
+  if (isKongtongMonthlyCleaningMode()) return runKongtongDataCleaning();
   if (cleaningState.isCleaning || cleaningState.isConfirming) return;
   const missing = CLEAN_REQUIRED_FILES.filter(([kind]) => !cleaningState[kind]);
   if (missing.length) return setCleaningError(`请先选择${missing.map(([, label]) => label).join("、")}。`);
@@ -1918,6 +2343,7 @@ async function runDataCleaning() {
 }
 
 async function confirmCleanData() {
+  if (isKongtongMonthlyCleaningMode()) return confirmKongtongCleanData();
   if (cleaningState.status !== "draft" || cleaningState.isConfirming) return;
   cleaningState.isConfirming = true;
   cleanConfirmButton.disabled = true;
@@ -1947,6 +2373,116 @@ const REPORT_MODULES = [
   ["hotIntent", "hot_intent_status", "热门意图分析", "hot-intent"],
   ["unknownIssue", "unknown_issue_status", "未知问题分析", "unknown-issue"],
 ];
+
+const MONTHLY_REPORT_MODULES = [
+  ["dataCleaning", "数据清洗"],
+  ["hotIntent", "热门意图分析"],
+  ["unknownIssue", "未知问题分析"],
+];
+
+function formatMonthlyReportPeriod(periodKey) {
+  const match = /^(\d{4})-(\d{2})$/.exec(periodKey || "");
+  return match ? `${match[1]}年${match[2]}月` : "请选择月份";
+}
+
+function previousMonthKey(periodKey) {
+  const match = /^(\d{4})-(\d{2})$/.exec(periodKey || "");
+  if (!match) return "—";
+  const value = new Date(Number(match[1]), Number(match[2]) - 2, 1);
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function monthlyReportStatusLabel(name, status) {
+  if (status === "confirmed") return "✓ 已确认";
+  if (status === "draft") return "● 待确认";
+  if (status === "error") return "! 不可用/异常";
+  if (status === "loading") return "正在读取状态";
+  return name === "unknownIssue" ? "○ 未完成" : "○ 未开始";
+}
+
+function formatMonthlyReportTimestamp(value) {
+  if (!value) return "更新时间：—";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? `更新时间：${value}`
+    : `更新时间：${parsed.toLocaleString("zh-CN", { hour12: false })}`;
+}
+
+function renderMonthlyReportReadiness() {
+  const hasPeriod = Boolean(monthlyReportState.periodKey);
+  document.querySelector("#monthly-report-period-display").textContent = formatMonthlyReportPeriod(monthlyReportState.periodKey);
+  document.querySelector("#monthly-report-previous-period").textContent = previousMonthKey(monthlyReportState.periodKey);
+  let allConfirmed = hasPeriod;
+  MONTHLY_REPORT_MODULES.forEach(([name]) => {
+    const moduleState = monthlyReportState.modules[name];
+    const item = document.querySelector(`[data-monthly-report-module="${name}"]`);
+    item.dataset.status = moduleState.status;
+    item.querySelector(".status-label").textContent = monthlyReportStatusLabel(name, moduleState.status);
+    item.querySelector(".status-time").textContent = name === "unknownIssue" && moduleState.status === "missing"
+      ? "未知问题分析尚未完成"
+      : formatMonthlyReportTimestamp(moduleState.updatedAt);
+    item.querySelector("button").hidden = moduleState.status === "confirmed";
+    if (moduleState.status !== "confirmed") allConfirmed = false;
+  });
+  const message = document.querySelector("#monthly-report-ready-message");
+  message.dataset.status = allConfirmed ? "ready" : (hasPeriod ? "blocked" : "empty");
+  message.textContent = allConfirmed
+    ? "月报数据已准备完成，可以进入生成阶段。"
+    : hasPeriod ? "请先完成并确认全部月报数据模块。" : "请选择报告月份。";
+  document.querySelector("#monthly-report-generate-hint").textContent = allConfirmed
+    ? "全部月报数据模块均已确认。"
+    : "请先完成并确认全部月报数据模块。";
+  monthlyReportGenerateButton.disabled = !allConfirmed;
+  monthlyReportGenerateButton.querySelector("span").textContent = allConfirmed ? "生成月报" : "等待数据准备完成";
+}
+
+async function readMonthlyDataCleaningStatus(periodKey) {
+  const response = await fetch(`/api/v1/monthly-data-cleaning/${encodeURIComponent(workspaceState.customerId)}/monthly/${encodeURIComponent(periodKey)}`);
+  if (response.status === 404) return { status: "missing", updatedAt: null };
+  if (!response.ok) throw new Error(await responseMessage(response));
+  const payload = await response.json();
+  return { status: payload.status || "missing", updatedAt: payload.updated_at || payload.confirmed_at || null };
+}
+
+async function readMonthlyHotIntentStatus(periodKey) {
+  const response = await fetch(`/api/v1/hot-intent/monthly-cycle/${encodeURIComponent(workspaceState.customerId)}/${encodeURIComponent(periodKey)}`);
+  if (!response.ok) throw new Error(await responseMessage(response));
+  const payload = await response.json();
+  return {
+    status: payload.cycle_binding?.status || payload.status || "missing",
+    updatedAt: payload.cycle_binding?.confirmed_at || payload.confirmed_at || null,
+  };
+}
+
+async function loadMonthlyReportDependencies() {
+  const periodKey = monthlyReportState.periodKey;
+  if (!periodKey || !isKongtongMonthlyReportMode()) return;
+  const requestSequence = ++monthlyReportState.requestSequence;
+  monthlyReportState.modules.dataCleaning = { status: "loading", updatedAt: null };
+  monthlyReportState.modules.hotIntent = { status: "loading", updatedAt: null };
+  monthlyReportState.modules.unknownIssue = { status: "missing", updatedAt: null };
+  renderMonthlyReportReadiness();
+  const results = await Promise.allSettled([
+    readMonthlyDataCleaningStatus(periodKey),
+    readMonthlyHotIntentStatus(periodKey),
+  ]);
+  if (requestSequence !== monthlyReportState.requestSequence || periodKey !== monthlyReportState.periodKey) return;
+  monthlyReportState.modules.dataCleaning = results[0].status === "fulfilled"
+    ? results[0].value : { status: "error", updatedAt: null };
+  monthlyReportState.modules.hotIntent = results[1].status === "fulfilled"
+    ? results[1].value : { status: "error", updatedAt: null };
+  renderMonthlyReportReadiness();
+}
+
+function selectMonthlyReportPeriod(periodKey) {
+  monthlyReportState.periodKey = periodKey;
+  monthlyReportState.modules = {
+    dataCleaning: { status: "missing", updatedAt: null },
+    hotIntent: { status: "missing", updatedAt: null },
+    unknownIssue: { status: "missing", updatedAt: null },
+  };
+  renderMonthlyReportReadiness();
+  if (periodKey) loadMonthlyReportDependencies();
+}
 
 function reportCycleOptionLabel(cycle) {
   return `${cycle.client}｜${cycle.display_text}`;
@@ -2397,7 +2933,7 @@ document.querySelectorAll(".unknown-dropzone").forEach((zone) => {
   zone.addEventListener("drop", (event) => setUnknownFile(kind, event.dataTransfer.files[0]));
 });
 
-document.querySelectorAll(".clean-dropzone").forEach((zone) => {
+document.querySelectorAll("[data-clean-dropzone]").forEach((zone) => {
   const kind = zone.dataset.cleanDropzone;
   const input = zone.querySelector("input");
   zone.addEventListener("click", (event) => {
@@ -2423,6 +2959,37 @@ document.querySelectorAll(".clean-dropzone").forEach((zone) => {
     zone.classList.remove("dragging");
   }));
   zone.addEventListener("drop", (event) => setCleanFile(kind, event.dataTransfer.files[0]));
+});
+
+document.querySelectorAll("[data-kongtong-clean-dropzone]").forEach((zone) => {
+  const kind = zone.dataset.kongtongCleanDropzone;
+  const input = zone.querySelector("input");
+  zone.addEventListener("click", (event) => {
+    if (!kongtongCleaningState.isCleaning && !kongtongCleaningState.isConfirming
+      && kongtongCleaningState.status !== "confirmed" && !event.target.closest(".remove-file")) input.click();
+  });
+  zone.addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && !kongtongCleaningState.isCleaning
+      && !kongtongCleaningState.isConfirming && kongtongCleaningState.status !== "confirmed") {
+      event.preventDefault();
+      input.click();
+    }
+  });
+  input.addEventListener("change", () => setKongtongCleanFile(kind, input.files[0]));
+  zone.querySelector(".remove-file").addEventListener("click", (event) => {
+    event.stopPropagation();
+    clearKongtongCleanFile(kind);
+  });
+  ["dragenter", "dragover"].forEach((eventName) => zone.addEventListener(eventName, (event) => {
+    event.preventDefault();
+    if (!kongtongCleaningState.isCleaning && !kongtongCleaningState.isConfirming
+      && kongtongCleaningState.status !== "confirmed") zone.classList.add("dragging");
+  }));
+  ["dragleave", "drop"].forEach((eventName) => zone.addEventListener(eventName, (event) => {
+    event.preventDefault();
+    zone.classList.remove("dragging");
+  }));
+  zone.addEventListener("drop", (event) => setKongtongCleanFile(kind, event.dataTransfer.files[0]));
 });
 
 document.querySelectorAll(".report-dropzone").forEach((zone) => {
@@ -2490,6 +3057,13 @@ reportCycleGenerateButton.addEventListener("click", runCycleReportGeneration);
 document.querySelectorAll("[data-report-go]").forEach((button) => {
   button.addEventListener("click", () => goToReportModule(button.dataset.reportGo));
 });
+document.querySelectorAll("[data-monthly-report-go]").forEach((button) => {
+  button.addEventListener("click", () => navigate(button.dataset.monthlyReportGo));
+});
+monthlyReportPeriodKey.addEventListener("change", () => selectMonthlyReportPeriod(monthlyReportPeriodKey.value));
+monthlyReportGenerateButton.addEventListener("click", () => {
+  if (!monthlyReportGenerateButton.disabled) showToast("数据已就绪；月报生成将在后续开发中接入。");
+});
 document.querySelector("#home-brand").addEventListener("click", () => navigate("home"));
 document.querySelector("#breadcrumb-home").addEventListener("click", () => navigate("home"));
 homeCustomerSelect.addEventListener("change", () => {
@@ -2510,6 +3084,16 @@ reportDownloadButton.addEventListener("click", downloadReportResult);
 reportAiReadDownloadButton.addEventListener("click", downloadReportAiReadResult);
 cleanStartButton.addEventListener("click", runDataCleaning);
 cleanConfirmButton.addEventListener("click", confirmCleanData);
+kongtongCleanConfirmButton.addEventListener("click", confirmCleanData);
+kongtongCleanPeriodKey.addEventListener("change", () => {
+  if (kongtongCleaningState.isCleaning || kongtongCleaningState.isConfirming) return;
+  kongtongCleaningState.periodKey = kongtongCleanPeriodKey.value;
+  clearKongtongCleanFiles();
+  resetKongtongCleanReview();
+  setCleaningError();
+  updateKongtongCleaningReadiness();
+  if (kongtongCleaningState.periodKey) loadKongtongCleaningResult();
+});
 historyDataFile.addEventListener("change", () => setHistoryFile(historyDataFile.files[0]));
 historyInitializeButton.addEventListener("click", initializeHistory);
 reportNewQuestions.addEventListener("input", () => {

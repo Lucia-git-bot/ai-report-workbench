@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.hot_intent import router as hot_intent_router
+from app.api.monthly_data_cleaning import router as monthly_data_cleaning_router
 from app.api.report_cycle import router as report_cycle_router
 from app.api.unknown_issue import router as unknown_issue_router
 from app.api.weekly_report import router as weekly_report_router
@@ -20,6 +21,7 @@ app = FastAPI(
 )
 
 app.include_router(hot_intent_router, prefix="/api/v1")
+app.include_router(monthly_data_cleaning_router, prefix="/api/v1")
 app.include_router(report_cycle_router, prefix="/api/v1")
 app.include_router(unknown_issue_router, prefix="/api/v1")
 app.include_router(weekly_report_router, prefix="/api/v1")

@@ -1028,6 +1028,36 @@ class RetrievalModeTests(unittest.TestCase):
         self.assertNotIn("private-system-prompt", log_text)
         self.assertNotIn("private-question", log_text)
 
+    def test_successful_request_keeps_structured_non_sensitive_usage_record(self) -> None:
+        response = {
+            "status": "OK",
+            "__usage__": {"input_tokens": 12, "output_tokens": 3, "cost": 0.25},
+        }
+        with FakeOpenAIServer([response]) as server:
+            settings = UnknownIssueAISettings(
+                base_url=server.base_url,
+                api_key="super-secret-value",
+                username="test-user",
+                model="test-model",
+            )
+            client = OpenAICompatibleChatClient(settings)
+            client.complete_json(
+                system_prompt="private-system-prompt",
+                user_payload={"visitor": "private-question"},
+                stage="景区语义第一遍-标准化",
+                input_count=1,
+            )
+
+        self.assertEqual(len(client.usage_records), 1)
+        usage = client.usage_records[0]
+        self.assertEqual(usage.input_tokens, 12)
+        self.assertEqual(usage.output_tokens, 3)
+        self.assertEqual(usage.total_tokens, 15)
+        self.assertEqual(usage.cost, 0.25)
+        self.assertEqual(usage.http_status, 200)
+        self.assertNotIn("private-question", repr(usage))
+        self.assertNotIn("super-secret-value", repr(usage))
+
 
 if __name__ == "__main__":
     unittest.main()

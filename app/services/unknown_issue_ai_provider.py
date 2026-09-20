@@ -18,7 +18,7 @@ from datetime import datetime
 from http.client import HTTPConnection, HTTPSConnection
 from itertools import count
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from app.services.knowledge_candidate_retriever import (
@@ -96,6 +96,24 @@ class UnknownIssueAISettings:
     @property
     def provider_label(self) -> str:
         return f"litellm:{self.model}"
+
+
+@dataclass(frozen=True)
+class ResponsesUsageRecord:
+    """Non-sensitive audit data for one successful Responses request."""
+
+    call_number: int
+    stage: str
+    input_count: int
+    request_chars: int
+    request_bytes: int
+    input_tokens: int | None
+    output_tokens: int | None
+    total_tokens: int | None
+    cost: float | None
+    elapsed_seconds: float
+    attempt_count: int
+    http_status: int
 
 
 def _read_config(path: Path, *, required: bool) -> dict[str, object]:
@@ -244,6 +262,30 @@ def _extract_responses_usage(payload: object) -> tuple[int | None, int | None]:
     return token_count("input_tokens"), token_count("output_tokens")
 
 
+def _extract_response_cost(payload: object) -> float | None:
+    """Read an optional gateway-reported request cost without assuming it exists."""
+
+    if not isinstance(payload, dict):
+        return None
+    candidates: list[object] = [payload.get("response_cost"), payload.get("cost")]
+    usage = payload.get("usage")
+    if isinstance(usage, dict):
+        candidates.extend((usage.get("cost"), usage.get("response_cost")))
+    hidden = payload.get("_hidden_params")
+    if isinstance(hidden, dict):
+        candidates.append(hidden.get("response_cost"))
+    for value in candidates:
+        if isinstance(value, bool) or value is None:
+            continue
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            continue
+        if parsed >= 0:
+            return parsed
+    return None
+
+
 def load_unknown_issue_ai_settings(
     environ: Mapping[str, str] | None = None,
     *,
@@ -373,6 +415,7 @@ class OpenAICompatibleChatClient:
         self.settings = settings
         self.ssl_context = _create_system_ssl_context()
         self._call_sequence = count(1)
+        self.usage_records: list[ResponsesUsageRecord] = []
 
     def complete_json(
         self,
@@ -486,10 +529,34 @@ class OpenAICompatibleChatClient:
                 usage_input_tokens, usage_output_tokens = _extract_responses_usage(
                     response_payload
                 )
+                usage_total_tokens = (
+                    usage_input_tokens + usage_output_tokens
+                    if usage_input_tokens is not None and usage_output_tokens is not None
+                    else None
+                )
+                usage_cost = _extract_response_cost(response_payload)
+                completed_elapsed_seconds = time.perf_counter() - started
+                self.usage_records.append(
+                    ResponsesUsageRecord(
+                        call_number=call_number,
+                        stage=stage,
+                        input_count=input_count,
+                        request_chars=request_character_count,
+                        request_bytes=request_byte_count,
+                        input_tokens=usage_input_tokens,
+                        output_tokens=usage_output_tokens,
+                        total_tokens=usage_total_tokens,
+                        cost=usage_cost,
+                        elapsed_seconds=completed_elapsed_seconds,
+                        attempt_count=attempt,
+                        http_status=status_code,
+                    )
+                )
                 request_logger.info(
                     "AI call completed call=%s stage=%s attempt=%s/%s input_count=%s "
                     "request_chars=%s request_bytes=%s estimated_tokens=%s "
-                    "usage.input_tokens=%s usage.output_tokens=%s "
+                    "usage.input_tokens=%s usage.output_tokens=%s usage.total_tokens=%s "
+                    "usage.cost=%s "
                     "large_request=%s model=%s elapsed_seconds=%.3f http_status=%s",
                     call_number,
                     stage,
@@ -501,9 +568,11 @@ class OpenAICompatibleChatClient:
                     estimated_token_count,
                     usage_input_tokens,
                     usage_output_tokens,
+                    usage_total_tokens,
+                    usage_cost,
                     is_large_request,
                     self.settings.model,
-                    time.perf_counter() - started,
+                    completed_elapsed_seconds,
                     status_code,
                 )
                 break
