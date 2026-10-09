@@ -412,10 +412,14 @@ def _validate_generated_html(
         expected_values = [previous_metrics[previous_field], current]
         if is_rate:
             expected_values = [round(float(value) * 100, 1) for value in expected_values]
-            if 'data-change-mode="point"' not in tag:
-                raise KongtongMonthlyReportGenerationError("比率环比未使用百分点模式。", code="VALIDATION_FAILED", source="html")
         else:
             expected_values = [int(value) if float(value).is_integer() else float(value) for value in expected_values]
+        # Every monthly comparison uses the master's relative mode, so counts and
+        # rates both render as a relative change percentage with a single "%".
+        if 'data-change-mode="relative"' not in tag:
+            raise KongtongMonthlyReportGenerationError(
+                "环比组件未使用相对变化模式。", code="VALIDATION_FAILED", source="html"
+            )
         if values != expected_values:
             raise KongtongMonthlyReportGenerationError("环比组件值与report-data不一致。", code="VALIDATION_FAILED", source="html")
     checks.append("seven_comparisons")
@@ -446,8 +450,23 @@ def _validate_generated_html(
             raise KongtongMonthlyReportGenerationError("热门意图排名变化与上月HTML不一致。", code="VALIDATION_FAILED", source="html")
     if sum(int(item["hitCount"]) for item in all_items) != report_data["hot_intent"]["total_hit_count"]:
         raise KongtongMonthlyReportGenerationError("热门意图总命中数不一致。", code="VALIDATION_FAILED", source="report_data")
-    if any(item.get("intentName") == "请求人工协助" for item in all_items) and "请求人工协助" not in intent_section:
-        raise KongtongMonthlyReportGenerationError("请求人工协助被错误排除。", code="VALIDATION_FAILED", source="html")
+    # Report-only exclusions must be absent from the HTML intent detail while the
+    # analysis scope keeps them: reconcile both sides so nothing is silently
+    # dropped, and never accept an excluded intent back into the report.
+    excluded_items = report_data["hot_intent"].get("excluded_intents") or []
+    excluded_hits = sum(int(item["hit_count"]) for item in excluded_items)
+    if report_data["hot_intent"].get("analysis_total_hit_count") != (
+        report_data["hot_intent"]["total_hit_count"] + excluded_hits
+    ):
+        raise KongtongMonthlyReportGenerationError(
+            "热门意图报告口径与冲销口径无法对账。", code="VALIDATION_FAILED", source="report_data"
+        )
+    for entry in excluded_items:
+        name = str(entry.get("intent_name") or "")
+        if name and name in intent_section:
+            raise KongtongMonthlyReportGenerationError(
+                f"报告专属排除意图仍出现在HTML中：{name}。", code="VALIDATION_FAILED", source="html"
+            )
     checks.append("hot_intent_tables")
 
     unknown_section = _extract_section(rendered_html, "uncovered")

@@ -158,11 +158,16 @@ class KongtongMonthlyHtmlWriterTests(unittest.TestCase):
             self.assertIn('data-months=\'["7月","8月"]\'', tag.group(0))
             self.assertRegex(tag.group(0), r'data-values="\[[^]]+,[^]]+\]"')
 
-    def test_rate_components_use_percentage_point_mode(self) -> None:
+    def test_all_comparison_components_use_relative_mode(self) -> None:
+        """方案 B：比率与数量统一采用母版的 relative 相对变化口径（单一 %）。"""
+
+        for key, _, _, _ in METRICS:
+            tag = re.search(rf'<div\b(?=[^>]*data-metric-key="{re.escape(key)}")[^>]*>', self.rendered).group(0)
+            self.assertIn('data-change-mode="relative"', tag, key)
+            self.assertNotIn("point", tag, key)
         for key in ("inbound.answerRate", "outbound.successRate", "ai.solveRate", "im.autoResolutionRate"):
             tag = re.search(rf'<div\b(?=[^>]*data-metric-key="{re.escape(key)}")[^>]*>', self.rendered).group(0)
-            self.assertIn('data-change-mode="point"', tag)
-        self.assertIn('data-change-mode="relative"', re.search(r'<div\b(?=[^>]*data-metric-key="inbound.total")[^>]*>', self.rendered).group(0))
+            self.assertIn('data-unit="%"', tag)
 
     def test_top20_and_long_tail_are_both_complete(self) -> None:
         intent = re.search(r'<section\b(?=[^>]*id="intent")[^>]*>[\s\S]*?</section>', self.rendered).group(0)

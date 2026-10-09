@@ -24,6 +24,11 @@ REPORT_DATA_SCHEMA_VERSION = "1.0.0"
 UNKNOWN_ISSUE_INPUT_SCHEMA_VERSION = "1.0.0"
 UNKNOWN_ISSUE_SHEET = "知识库未覆盖问题"
 UNKNOWN_ISSUE_HEADERS = ("序号", "分类", "游客自然问法", "回复答案")
+# Report-only exclusions.  These non-business intents stay in the analysis
+# artifact (and in the workbench page / downloaded analysis workbook) but never
+# enter the finalized monthly HTML, matching the customer's own reports: the
+# 2026-08 HTML removed 请求人工协助 (which the analysis kept at rank 26).
+REPORT_EXCLUDED_INTENTS = frozenset({"请求人工协助"})
 REQUIRED_PREVIOUS_METRICS = {
     "inbound.total": ("inbound_total_calls", "number"),
     "inbound.answerRate": ("inbound_human_answer_rate", "percent"),
@@ -418,6 +423,57 @@ def _validate_record(record: ReportCycleArtifactRecord, module: str) -> None:
         raise KongtongMonthlyReportDataError(f"{module}结果尚未确认。")
 
 
+def _project_report_intents(
+    hot: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int]:
+    """Project the confirmed analysis intents onto the monthly report's scope.
+
+    The analysis artifact is the source of truth for the workbench page and the
+    downloaded analysis workbook; the finalized HTML uses the customer's report
+    scope instead, which drops the excluded non-business intents and then
+    re-ranks the remaining intents and recomputes every share against the
+    reduced total.  Nothing is silently dropped: the excluded items and both
+    totals are returned so the report-data can be reconciled and audited.
+    """
+
+    raw_items = hot.get("allIntents")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise KongtongMonthlyReportDataError("热门意图结果缺少完整意图列表。")
+    kept: list[dict[str, Any]] = []
+    excluded: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            raise KongtongMonthlyReportDataError("热门意图列表格式不正确。")
+        entry = deepcopy(dict(item))
+        name = _text(entry.get("intentName"))
+        hits = entry.get("hitCount")
+        if isinstance(hits, bool) or not isinstance(hits, (int, float)):
+            raise KongtongMonthlyReportDataError("热门意图命中次数不是数字。")
+        if name in REPORT_EXCLUDED_INTENTS:
+            excluded.append(
+                {
+                    "intent_name": name,
+                    "hit_count": int(hits),
+                    "analysis_rank": entry.get("rank"),
+                }
+            )
+            continue
+        kept.append(entry)
+    if not kept:
+        raise KongtongMonthlyReportDataError("热门意图结果在报告口径下为空。")
+    report_total = sum(int(item["hitCount"]) for item in kept)
+    for index, item in enumerate(kept, start=1):
+        item["rank"] = index
+        item["share"] = (int(item["hitCount"]) / report_total) if report_total else 0
+    analysis_total = int(hot.get("totalHitCount") or 0)
+    excluded_hits = sum(item["hit_count"] for item in excluded)
+    if analysis_total != report_total + excluded_hits:
+        raise KongtongMonthlyReportDataError(
+            "热门意图分析口径与报告口径的命中总数无法对账。"
+        )
+    return kept, excluded, report_total, analysis_total
+
+
 def _build_report_data(
     *,
     customer_id: str,
@@ -451,10 +507,9 @@ def _build_report_data(
     start, end = monthly_date_range(period_key)
     business = cleaning["data"]
     hot = hot_data["hotIntents"]
-    all_intents = deepcopy(hot["allIntents"])
+    all_intents, excluded_intents, total_hits, analysis_total_hits = _project_report_intents(hot)
     top20 = all_intents[:20]
     long_tail = all_intents[20:]
-    total_hits = hot["totalHitCount"]
     long_tail_hits = sum(item["hitCount"] for item in long_tail)
     long_tail_ratio = long_tail_hits / total_hits if total_hits else None
     previous_metrics = previous_month.get("metrics", {}) if previous_month else {}
@@ -493,10 +548,16 @@ def _build_report_data(
             "long_tail": long_tail,
             "top3": all_intents[:3],
             "total_hit_count": total_hits,
-            "valid_intent_count": hot["totalValidIntentCount"],
+            "valid_intent_count": len(all_intents),
             "long_tail_count": len(long_tail),
             "long_tail_hit_count": long_tail_hits,
             "long_tail_ratio": long_tail_ratio,
+            # Report-scope audit trail: the analysis scope stays authoritative for
+            # the workbench page and the analysis workbook, so both are recorded.
+            "analysis_valid_intent_count": int(hot["totalValidIntentCount"]),
+            "analysis_total_hit_count": analysis_total_hits,
+            "report_excluded_hit_count": sum(item["hit_count"] for item in excluded_intents),
+            "excluded_intents": excluded_intents,
         },
         "unknown_issue": {"items": unknown_items, "count": len(unknown_items)},
         "previous_month": deepcopy(previous_month),

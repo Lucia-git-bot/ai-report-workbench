@@ -242,9 +242,24 @@ class KongtongMonthlyReportDataTests(unittest.TestCase):
         self.assertEqual(result["unknown_issue"]["count"], 15)
         self.assertEqual(len(result["previous_month"]["metrics"]), 7)
         self.assertGreater(len(result["previous_month"]["intent_rank_map"]), 20)
-        self.assertEqual(result["hot_intent"]["valid_intent_count"], 43)
-        self.assertEqual(result["hot_intent"]["total_hit_count"], 6192)
-        self.assertEqual(result["hot_intent"]["long_tail_count"], 23)
+        hot = result["hot_intent"]
+        # 报告口径：分析 43 项 / 6,192 次 → 报告 42 项 / 6,187 次（剔除“请求人工协助”5 次）
+        self.assertEqual(hot["valid_intent_count"], 42)
+        self.assertEqual(hot["total_hit_count"], 6187)
+        self.assertEqual(hot["long_tail_count"], 22)
+        self.assertEqual(hot["analysis_valid_intent_count"], 43)
+        self.assertEqual(hot["analysis_total_hit_count"], 6192)
+        self.assertEqual(hot["report_excluded_hit_count"], 5)
+        self.assertEqual(
+            hot["excluded_intents"],
+            [{"intent_name": "请求人工协助", "hit_count": 5, "analysis_rank": 26}],
+        )
+        report_items = hot["top20"] + hot["long_tail"]
+        self.assertNotIn("请求人工协助", [item["intentName"] for item in report_items])
+        self.assertEqual([item["rank"] for item in report_items], list(range(1, 43)))
+        self.assertEqual(hot["total_hit_count"], sum(item["hitCount"] for item in report_items))
+        # 占比按剔除后的分母重算：2,070 / 6,187
+        self.assertAlmostEqual(float(hot["top20"][0]["share"]), 2070 / 6187, places=12)
 
 
 if __name__ == "__main__":

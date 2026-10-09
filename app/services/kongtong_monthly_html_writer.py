@@ -608,7 +608,9 @@ def _update_metric_components(html: str, report_data: Mapping[str, Any]) -> str:
         tag = matches[0].group(0)
         for attr_name, attr_value in (
             ("aria-label", f"{title}{previous_label}与{current_label}数据"),
-            ("data-change-mode", "point" if format_name == "percent" else "relative"),
+            # The master renders every comparison as a relative change
+            # percentage (single "%"); keep that mode for rates and counts alike.
+            ("data-change-mode", "relative"),
             ("data-months", months_json),
             ("data-values", values_json),
             ("data-scale-max", scale_text),

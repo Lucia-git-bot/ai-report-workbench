@@ -171,10 +171,20 @@ class KongtongMonthlyReportGeneratorTests(unittest.TestCase):
         for name in traces:
             self.assertRegex(str(traces[name]["data_sha256"] if name != "previous_html" else traces[name]["sha256"]), r"^[0-9a-f]{64}$")
 
-    def test_all_43_intents_and_request_human_assistance_are_retained(self) -> None:
+    def test_excluded_intent_leaves_the_report_but_stays_in_the_analysis_scope(self) -> None:
         result = self._generate(output=self.root / "intents.html")
-        self.assertEqual(result["report_data"]["hot_intent"]["valid_intent_count"], 43)
-        self.assertIn("请求人工协助", Path(result["output_path"]).read_text(encoding="utf-8"))
+        hot = result["report_data"]["hot_intent"]
+        # 分析口径保留全部 43 项；报告口径剔除“请求人工协助”（rank21，命中 80）
+        self.assertEqual(hot["analysis_valid_intent_count"], 43)
+        self.assertEqual(hot["valid_intent_count"], 42)
+        self.assertEqual(hot["report_excluded_hit_count"], 80)
+        self.assertEqual(
+            hot["total_hit_count"] + hot["report_excluded_hit_count"],
+            hot["analysis_total_hit_count"],
+        )
+        self.assertEqual(hot["long_tail_count"], 22)
+        html = Path(result["output_path"]).read_text(encoding="utf-8")
+        self.assertNotIn("请求人工协助", html)
 
     def test_tongren_is_not_routed_through_kongtong_generator(self) -> None:
         with self.assertRaisesRegex(KongtongMonthlyReportGenerationError, "仅支持崆峒胜境"):
