@@ -37,7 +37,10 @@ from app.services.hot_intent_engine_adapter import (
 )
 from app.services.intent_engine import IntentAnalysisError
 from app.services.monthly_report_cycle_hot_intent import save_monthly_hot_intent_draft
-from app.services.monthly_report_cycle_store import MonthlyReportCycleStore
+from app.services.monthly_report_cycle_store import (
+    MonthlyHotIntentConfirmedOverwriteError,
+    MonthlyReportCycleStore,
+)
 from app.services.report_cycle_hot_intent import (
     confirm_hot_intent,
     load_hot_intent,
@@ -112,6 +115,57 @@ def _request_error(code: str, message: str, status_code: int = 400) -> HTTPExcep
         status_code=status_code,
         detail={"code": code, "message": message},
     )
+
+
+def _require_confirmed_monthly_cleaning(customer_id: str, period_key: str) -> None:
+    try:
+        monthly_cycle_store.load_data_cleaning(
+            customer_id, period_key, require_confirmed=True
+        )
+    except (ReportCycleNotFoundError, ReportCycleNotConfirmedError, ReportCycleIntegrityError):
+        raise _request_error(
+            "CLEANED_DATA_NOT_CONFIRMED",
+            "请先完成并确认该月份的数据清洗。",
+            status.HTTP_409_CONFLICT,
+        ) from None
+
+
+def _load_confirmed_monthly_hot_intent(
+    customer_id: str, period_key: str
+) -> ReportCycleArtifactRecord:
+    try:
+        return monthly_cycle_store.load_hot_intent(
+            customer_id, period_key, require_confirmed=True
+        )
+    except (ReportCycleNotFoundError, ReportCycleNotConfirmedError):
+        raise _request_error(
+            "HOT_INTENT_PREVIEW_REQUIRES_CONFIRMED",
+            "仅已确认月份可以使用重新测试；请先完成并确认正式热门意图分析。",
+            status.HTTP_409_CONFLICT,
+        ) from None
+    except ReportCycleIntegrityError as exc:
+        raise _request_error(
+            "HOT_INTENT_ARTIFACT_INVALID", str(exc), status.HTTP_409_CONFLICT
+        ) from None
+
+
+def _ensure_monthly_hot_intent_writable(customer_id: str, period_key: str) -> None:
+    try:
+        existing = monthly_cycle_store.load_hot_intent(
+            customer_id, period_key, require_confirmed=False
+        )
+    except ReportCycleNotFoundError:
+        return
+    except ReportCycleIntegrityError as exc:
+        raise _request_error(
+            "HOT_INTENT_ARTIFACT_INVALID", str(exc), status.HTTP_409_CONFLICT
+        ) from None
+    if existing.status == "confirmed":
+        raise _request_error(
+            "HOT_INTENT_ALREADY_CONFIRMED",
+            "该月份热门意图结果已确认；如需验证新文件，请使用重新测试。",
+            status.HTTP_409_CONFLICT,
+        )
 
 
 def _parse_date(value: str | None, label: str) -> date:
@@ -265,6 +319,31 @@ async def requirements() -> dict[str, object]:
     return get_requirements()
 
 
+def _preview_analysis_response(
+    analysis_id: str,
+    analysis: Mapping[str, object],
+    *,
+    official: ReportCycleArtifactRecord,
+) -> dict[str, object]:
+    """Return an isolated test result without representing it as a stored artifact."""
+
+    response = dict(analysis)
+    response.update({
+        "status": "preview",
+        "preview": True,
+        "persisted": False,
+        "message": "测试分析完成；本结果不会保存或覆盖正式热门意图结果。",
+        "analysis_id": analysis_id,
+        "download_url": f"/api/v1/hot-intent/download/{analysis_id}",
+        "official_artifact": {
+            "status": official.status,
+            "confirmed_at": official.metadata["confirmedAt"],
+            "data_sha256": official.metadata["dataSha256"],
+        },
+    })
+    return response
+
+
 @router.get("/report-cycles")
 async def report_cycles() -> dict[str, Any]:
     try:
@@ -414,6 +493,87 @@ async def confirm_cycle_result(request: ConfirmHotIntentRequest) -> dict[str, ob
         ) from None
 
 
+@router.post("/preview")
+async def preview_monthly_hot_intent(
+    current_file: Annotated[UploadFile | None, File(description="本月 Excel")] = None,
+    previous_file: Annotated[UploadFile | None, File(description="上月 Excel")] = None,
+    customer_id: Annotated[str | None, Form(description="工作台客户ID")] = None,
+    report_type: Annotated[str | None, Form(description="报告类型")] = None,
+    period_key: Annotated[str | None, Form(description="月报月份，YYYY-MM")] = None,
+) -> dict[str, object]:
+    """Run the scenic analyzer while leaving the confirmed artifact untouched."""
+
+    job_directory: Path | None = None
+    completed = False
+    try:
+        _cleanup_results()
+        canonical_id = canonical_customer_id(customer_id or "")
+        normalized_report_type = (report_type or "").strip().lower()
+        if (canonical_id, normalized_report_type) not in MONTHLY_CYCLE_ROUTES:
+            raise UploadRequestError("当前客户与报告类型尚未接入热门意图重新测试。")
+        normalized_period = (period_key or "").strip()
+        if not normalized_period:
+            raise UploadRequestError("请选择报告月份。")
+        _require_confirmed_monthly_cleaning(canonical_id, normalized_period)
+        official = _load_confirmed_monthly_hot_intent(canonical_id, normalized_period)
+
+        current_upload = _validate_upload(current_file, "本月")
+        previous_upload = _validate_upload(previous_file, "上月")
+
+        analysis_id = uuid4().hex
+        job_directory = _TEMP_ROOT / analysis_id
+        job_directory.mkdir(parents=True, exist_ok=False)
+        current_path = job_directory / f"current{excel_suffix(current_upload.filename or '')}"
+        previous_path = job_directory / f"previous{excel_suffix(previous_upload.filename or '')}"
+        await _save_upload(current_upload, current_path, "本月")
+        await _save_upload(previous_upload, previous_path, "上月")
+
+        scenic_result, output_path = await run_in_threadpool(
+            analyze_scenic_and_export,
+            current_path,
+            previous_path,
+            customer_id=canonical_id,
+            report_type=normalized_report_type,
+            period_key=normalized_period,
+            output_directory=job_directory,
+            current_filename=current_upload.filename,
+        )
+        current_path.unlink(missing_ok=True)
+        previous_path.unlink(missing_ok=True)
+        _RESULT_FILES[analysis_id] = output_path
+        completed = True
+        return _preview_analysis_response(
+            analysis_id, to_workbench_response(scenic_result), official=official
+        )
+    except UploadRequestError as exc:
+        raise _request_error("INVALID_INPUT", str(exc)) from None
+    except HTTPException:
+        raise
+    except (IntentAnalysisError, UnsupportedIntentRouteError) as exc:
+        raise _request_error("PROCESSING_FAILED", str(exc)) from None
+    except ReportCycleIntegrityError as exc:
+        raise _request_error("CYCLE_DATA_INVALID", str(exc), status.HTTP_409_CONFLICT) from None
+    except ReportCycleStoreError:
+        logger.exception("热门意图重新测试读取正式结果失败")
+        raise _request_error(
+            "CYCLE_READ_FAILED", "正式热门意图结果无法读取，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+    except Exception:
+        logger.exception("热门意图重新测试发生未预期异常")
+        raise _request_error(
+            "INTERNAL_ERROR",
+            "重新测试过程中出现异常，请检查文件后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+    finally:
+        for upload in (current_file, previous_file):
+            if upload is not None:
+                await upload.close()
+        if job_directory is not None and not completed:
+            shutil.rmtree(job_directory, ignore_errors=True)
+
+
 @router.post("/analyze")
 async def analyze(
     current_file: Annotated[UploadFile | None, File(description="本期 Excel")] = None,
@@ -435,6 +595,12 @@ async def analyze(
         is_scenic_monthly = route in SUPPORTED_ROUTES
         if route != ("tongren-hospital", "weekly") and not is_scenic_monthly:
             raise UploadRequestError("当前客户与报告类型尚未接入热门意图分析。")
+        if is_scenic_monthly and not (period_key or "").strip():
+            raise UploadRequestError("请选择报告月份。")
+        if route in MONTHLY_CYCLE_ROUTES:
+            normalized_period = (period_key or "").strip()
+            _require_confirmed_monthly_cleaning(canonical_id, normalized_period)
+            _ensure_monthly_hot_intent_writable(canonical_id, normalized_period)
 
         current_label = "本月" if is_scenic_monthly else "本期"
         previous_label = "上月" if is_scenic_monthly else "上期"
@@ -465,8 +631,6 @@ async def analyze(
                         "CYCLE_NOT_FOUND", "未找到指定的报告周期，请重新选择。",
                         status.HTTP_404_NOT_FOUND,
                     ) from None
-        elif not (period_key or "").strip():
-            raise UploadRequestError("请选择报告月份。")
 
         analysis_id = uuid4().hex
         job_directory = _TEMP_ROOT / analysis_id
@@ -559,6 +723,12 @@ async def analyze(
         raise _request_error("PROCESSING_FAILED", str(exc)) from None
     except ReportCycleIntegrityError as exc:
         raise _request_error("CYCLE_DATA_INVALID", str(exc), status.HTTP_409_CONFLICT) from None
+    except MonthlyHotIntentConfirmedOverwriteError:
+        raise _request_error(
+            "HOT_INTENT_ALREADY_CONFIRMED",
+            "该月份热门意图结果已确认；如需验证新文件，请使用重新测试。",
+            status.HTTP_409_CONFLICT,
+        ) from None
     except ReportCycleStoreError:
         logger.exception("热门意图结果保存到报告周期失败")
         raise _request_error(

@@ -19,6 +19,7 @@ from app.services.excel_compat import (
 )
 from app.services.kongtong_monthly_data_cleaner import (
     KongtongMonthlyDataValidationError,
+    clean_kongtong_monthly_data,
 )
 from app.services.monthly_report_cycle_data_cleaning import (
     clean_and_save_kongtong_monthly_data_draft,
@@ -31,6 +32,7 @@ from app.services.monthly_report_cycle_store import (
 from app.services.report_cycle_store import (
     ReportCycleArtifactRecord,
     ReportCycleIntegrityError,
+    ReportCycleNotConfirmedError,
     ReportCycleNotFoundError,
     ReportCycleStoreError,
 )
@@ -153,6 +155,33 @@ def _artifact_response(
     }
 
 
+def _preview_response(
+    payload: Mapping[str, Any], *, official: ReportCycleArtifactRecord
+) -> dict[str, Any]:
+    """Return an isolated test result without representing it as a stored artifact."""
+
+    return {
+        "message": "测试清洗完成；本结果不会保存或覆盖正式数据。",
+        "schema_version": payload["schema_version"],
+        "customer_id": payload["customer_id"],
+        "report_type": payload["report_type"],
+        "period_key": payload["period_key"],
+        "period": dict(payload["period"]),
+        "status": "preview",
+        "preview": True,
+        "persisted": False,
+        "data": payload["data"],
+        "validation": payload["validation"],
+        "warnings": payload["validation"]["warnings"],
+        "source_files": payload["source_files"],
+        "official_artifact": {
+            "status": official.status,
+            "confirmed_at": official.metadata["confirmedAt"],
+            "data_sha256": official.metadata["dataSha256"],
+        },
+    }
+
+
 @router.post("/clean")
 async def clean_monthly_data(
     customer_id: Annotated[str, Form(description="客户ID")],
@@ -246,6 +275,102 @@ async def clean_monthly_data(
         raise _request_error(
             "INTERNAL_ERROR",
             "数据清洗过程中出现异常，请检查文件后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+    finally:
+        for upload in uploads:
+            if upload is not None:
+                await upload.close()
+        if job_directory is not None:
+            shutil.rmtree(job_directory, ignore_errors=True)
+
+
+@router.post("/preview")
+async def preview_confirmed_monthly_data(
+    customer_id: Annotated[str, Form(description="客户ID")],
+    report_type: Annotated[str, Form(description="报告类型")],
+    period_key: Annotated[str, Form(description="报告月份，YYYY-MM")],
+    inbound_file: Annotated[
+        UploadFile | None, File(description="呼入统计报表")
+    ] = None,
+    outbound_file: Annotated[
+        UploadFile | None, File(description="呼出统计报表")
+    ] = None,
+    ai_file: Annotated[
+        UploadFile | None, File(description="AI智能客服统计详情")
+    ] = None,
+    im_file: Annotated[
+        UploadFile | None, File(description="IM会话详单")
+    ] = None,
+) -> dict[str, Any]:
+    """Run the cleaner against uploads while leaving the confirmed artifact untouched."""
+
+    uploads = (inbound_file, outbound_file, ai_file, im_file)
+    job_directory: Path | None = None
+    try:
+        canonical_id, normalized_period = _validate_context(
+            customer_id, report_type, period_key
+        )
+        try:
+            official = monthly_data_cleaning_store.load_data_cleaning(
+                canonical_id, normalized_period, require_confirmed=True
+            )
+        except (ReportCycleNotFoundError, ReportCycleNotConfirmedError):
+            raise _request_error(
+                "DATA_CLEANING_PREVIEW_REQUIRES_CONFIRMED",
+                "仅已确认月份可以使用重新测试；请先完成正式数据清洗。",
+                status.HTTP_409_CONFLICT,
+            ) from None
+        except ReportCycleIntegrityError as exc:
+            raise _request_error(
+                "DATA_CLEANING_ARTIFACT_INVALID", str(exc), status.HTTP_409_CONFLICT
+            ) from None
+
+        validated = (
+            (_validate_upload(inbound_file, "呼入统计报表"), "inbound", "呼入统计报表"),
+            (_validate_upload(outbound_file, "呼出统计报表"), "outbound", "呼出统计报表"),
+            (_validate_upload(ai_file, "AI智能客服数据"), "ai", "AI智能客服数据"),
+            (_validate_upload(im_file, "IM会话详单"), "im", "IM会话详单"),
+        )
+        job_directory = _TEMP_ROOT / uuid4().hex
+        job_directory.mkdir(parents=True, exist_ok=False)
+        paths: list[Path] = []
+        for upload, directory_name, label in validated:
+            destination = job_directory / directory_name / _safe_upload_name(
+                upload.filename or f"{directory_name}.xlsx",
+                f"{directory_name}.xlsx",
+            )
+            await _save_upload(upload, destination, label)
+            paths.append(destination)
+
+        payload = await run_in_threadpool(
+            clean_kongtong_monthly_data,
+            *paths,
+            period_key=normalized_period,
+        )
+        return _preview_response(payload, official=official)
+    except UploadRequestError as exc:
+        raise _request_error("INVALID_INPUT", str(exc)) from None
+    except KongtongMonthlyDataValidationError as exc:
+        raise _validation_error(exc.errors) from None
+    except ExcelCompatibilityError as exc:
+        raise _request_error(
+            "EXCEL_READ_FAILED", str(exc), status.HTTP_400_BAD_REQUEST
+        ) from None
+    except HTTPException:
+        raise
+    except ReportCycleStoreError:
+        logger.exception("崆峒月报正式数据读取失败")
+        raise _request_error(
+            "DATA_CLEANING_STORE_FAILED",
+            "正式数据状态无法读取，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+    except Exception:
+        logger.exception("崆峒月报测试清洗发生未预期异常")
+        raise _request_error(
+            "INTERNAL_ERROR",
+            "测试清洗过程中出现异常，请检查文件后重试。",
             status.HTTP_500_INTERNAL_SERVER_ERROR,
         ) from None
     finally:

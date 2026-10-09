@@ -41,7 +41,15 @@ class CustomerWorkspaceFrontendTests(unittest.TestCase):
         self.assertNotIn('"knowledge_match"', config)
 
     def test_other_scenic_customers_only_enable_monthly_hot_intent(self) -> None:
-        for customer_id in ("lingshan", "nianhuawan", "nishan", "haichang"):
+        self.assertIn('name: "海洋王国"', CUSTOMER_CONFIG)
+        for customer_id in (
+            "lingshan",
+            "nianhuawan",
+            "nishan",
+            "haichang",
+            "changsha-ice-world",
+            "ocean-kingdom",
+        ):
             marker = f'id: "{customer_id}"'
             start = CUSTOMER_CONFIG.index(marker)
             next_start = CUSTOMER_CONFIG.find("\n  {", start + len(marker))

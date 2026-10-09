@@ -282,9 +282,13 @@ def parse_previous_month_html(source: str | Path, *, expected_period_key: str | 
         short_match = re.fullmatch(r"(0?[1-9]|1[0-2])月", raw_month_label)
         cover_period = "".join(parser.cover_period_parts).strip()
         cover_match = re.search(r"(20\d{2})年(0?[1-9]|1[0-2])月", cover_period)
-        if not short_match or not cover_match or int(short_match.group(1)) != int(cover_match.group(2)):
+        title_text = "".join(parser.title_parts).strip()
+        title_match = re.search(r"(20\d{2})年(0?[1-9]|1[0-2])月", title_text)
+        iso_match = re.search(r"(20\d{2})-(0[1-9]|1[0-2])-\d{2}", cover_period)
+        inferred = cover_match or title_match or iso_match
+        if not short_match or not inferred or int(short_match.group(1)) != int(inferred.group(2)):
             raise KongtongMonthlyReportDataError("上月HTML的月份标记无法识别。")
-        year, month = int(cover_match.group(1)), int(short_match.group(1))
+        year, month = int(inferred.group(1)), int(short_match.group(1))
     period_key = f"{year}-{month:02d}"
     month_label = f"{year}年{month}月"
     if expected_period_key and period_key != normalize_period_key(expected_period_key):
@@ -368,8 +372,16 @@ def _validate_unknown_issue_input(
         if not isinstance(item, Mapping):
             raise KongtongMonthlyReportDataError("知识库未覆盖问题items格式不正确。")
         category = _text(item.get("category"))
-        question = _text(item.get("visitor_question"))
-        current_status = _text(item.get("current_status"))
+        # Stage B's auditable artifact keeps the public wording as natural_question
+        # and a genuinely empty reply_answer.  The report-facing projection remains
+        # unchanged for the existing HTML writer.
+        question = _text(item.get("visitor_question") or item.get("natural_question"))
+        if "natural_question" in item:
+            if item.get("reply_answer") is not None:
+                raise KongtongMonthlyReportDataError("知识库未覆盖问题回复答案必须为空。")
+            current_status = "待景区补充答案"
+        else:
+            current_status = _text(item.get("current_status"))
         if not category or not question or current_status != "待景区补充答案":
             raise KongtongMonthlyReportDataError("知识库未覆盖问题items字段不完整。")
         source_order = _coerce_sequence(item.get("source_order"), index)

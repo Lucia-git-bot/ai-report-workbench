@@ -50,7 +50,8 @@ class KongtongDataCleaningFrontendTests(unittest.TestCase):
             'formData.append("im_file", kongtongCleaningState.im)',
         ):
             self.assertIn(statement, self.script)
-        self.assertIn('fetch("/api/v1/monthly-data-cleaning/clean"', self.script)
+        self.assertIn('"/api/v1/monthly-data-cleaning/clean"', self.script)
+        self.assertIn("fetch(endpoint", self.script)
 
     def test_review_has_four_monthly_metric_sections(self) -> None:
         for heading in ("呼入数据", "呼出数据", "AI智能客服", "IM服务"):
@@ -114,11 +115,28 @@ class KongtongDataCleaningFrontendTests(unittest.TestCase):
         self.assertIn("renderKongtongCleanReview(payload)", self.script)
         self.assertIn("数据清洗结果已确认保存。", self.script)
 
-    def test_confirmed_state_blocks_upload_and_hides_confirmation_action(self) -> None:
-        self.assertIn('kongtongCleaningState.status === "confirmed"', self.script)
-        self.assertIn("element.disabled = busy || confirmed", self.script)
+    def test_confirmed_state_is_read_only_and_offers_isolated_retest(self) -> None:
+        self.assertIn('id="kongtong-clean-confirmed-readonly"', self.page)
+        self.assertIn('id="kongtong-clean-retest-button"', self.page)
+        self.assertIn("该月份已有正式数据，当前为只读状态", self.page)
+        self.assertIn("enterKongtongPreviewMode", self.script)
+        self.assertIn('"/api/v1/monthly-data-cleaning/preview"', self.script)
+        self.assertIn("测试结果，不会覆盖正式数据", self.script)
+        self.assertIn("element.disabled = busy || confirmedReadonly", self.script)
         self.assertIn("kongtongCleanConfirmButton.hidden = confirmed", self.script)
-        self.assertIn("需要先进入重新编辑流程", self.script)
+
+    def test_preview_can_return_to_unchanged_official_result(self) -> None:
+        self.assertIn('id="kongtong-clean-exit-preview-button"', self.page)
+        self.assertIn("officialPayload", self.script)
+        self.assertIn("exitKongtongPreviewMode", self.script)
+        self.assertIn("renderKongtongCleanReview(kongtongCleaningState.officialPayload)", self.script)
+
+    def test_three_states_and_workflow_steps_are_explicit(self) -> None:
+        for marker in ('data-clean-step="files"', 'data-clean-step="cleaning"',
+                       'data-clean-step="review"', 'data-clean-step="confirmed"'):
+            self.assertIn(marker, self.page)
+        self.assertIn('confirmed ? "confirmed" : "review"', self.script)
+        self.assertIn('setCleanWorkflow("cleaning")', self.script)
 
     def test_switching_back_to_tongren_keeps_existing_weekly_flow(self) -> None:
         self.assertIn('fetch("/api/v1/report-cycle/clean"', self.script)

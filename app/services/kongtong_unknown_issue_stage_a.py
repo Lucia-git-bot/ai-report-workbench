@@ -473,10 +473,13 @@ def _parse_knowledge_base(
                     ]
                 )
             source_id = _row_value(values, mapping, "序号")
-            knowledge_id: object = source_id if source_id not in (None, "") else len(items) + 1
             items.append(
                 {
-                    "knowledge_id": knowledge_id,
+                    # The source workbook's 序号 repeats across sections.  Use the
+                    # stable workbook row order as the internal unique identifier,
+                    # while retaining the displayed source number for audit.
+                    "knowledge_id": len(items) + 1,
+                    "source_knowledge_id": source_id,
                     "source_order": len(items) + 1,
                     "source_excel_row": excel_row,
                     "faq_question": faq_question,

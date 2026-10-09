@@ -51,10 +51,12 @@ DEFAULT_USERNAME = "lushuqin"
 DEFAULT_TIMEOUT_SECONDS = 180.0
 DEFAULT_CANDIDATE_LIMIT = 12
 DEFAULT_RETRIEVAL_MODE = "shadow"
+DEFAULT_CHAT_MAX_TOKENS = 8192
 MAX_CLASSIFICATION_REPAIR_ATTEMPTS = 2
 MAX_TRANSIENT_HTTP_ATTEMPTS = 3
-TRANSIENT_HTTP_STATUS_CODES = frozenset({500, 502, 503, 504})
+TRANSIENT_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 TRANSIENT_HTTP_RETRY_DELAYS_SECONDS = (2.0, 5.0)
+MAX_RETRY_AFTER_SECONDS = 60.0
 LARGE_REQUEST_BYTE_THRESHOLD = 128 * 1024
 KNOWLEDGE_CATALOG_BATCH_BYTE_BUDGET = 80 * 1024
 logger = logging.getLogger(__name__)
@@ -85,10 +87,17 @@ class UnknownIssueAISettings:
         default_factory=LocalRetrievalSettings
     )
     json_mode: bool = True
+    chat_max_tokens: int = DEFAULT_CHAT_MAX_TOKENS
 
     @property
     def endpoint(self) -> str:
         normalized = self.base_url.rstrip("/")
+
+        if self.wire_api == "chat_completions":
+            if normalized.endswith("/chat/completions"):
+                return normalized
+            return f"{normalized}/chat/completions"
+
         if normalized.endswith("/responses"):
             return normalized
         return f"{normalized}/responses"
@@ -262,6 +271,53 @@ def _extract_responses_usage(payload: object) -> tuple[int | None, int | None]:
     return token_count("input_tokens"), token_count("output_tokens")
 
 
+def _extract_chat_completions_text(payload: object) -> str:
+    if not isinstance(payload, dict):
+        return ""
+
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+
+    first = choices[0]
+    if not isinstance(first, dict):
+        return ""
+
+    message = first.get("message")
+    if not isinstance(message, dict):
+        return ""
+
+    content = message.get("content")
+    return content.strip() if isinstance(content, str) else ""
+
+
+def _extract_chat_completions_usage(
+    payload: object,
+) -> tuple[int | None, int | None]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("usage"), dict):
+        return None, None
+
+    usage = payload["usage"]
+
+    prompt_tokens = usage.get("prompt_tokens")
+    completion_tokens = usage.get("completion_tokens")
+
+    input_tokens = (
+        prompt_tokens
+        if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool)
+        else None
+    )
+
+    output_tokens = (
+        completion_tokens
+        if isinstance(completion_tokens, int)
+        and not isinstance(completion_tokens, bool)
+        else None
+    )
+
+    return input_tokens, output_tokens
+
+
 def _extract_response_cost(payload: object) -> float | None:
     """Read an optional gateway-reported request cost without assuming it exists."""
 
@@ -284,6 +340,43 @@ def _extract_response_cost(payload: object) -> float | None:
         if parsed >= 0:
             return parsed
     return None
+
+
+def _chat_completions_finish_reason(payload: object) -> str:
+    """Read the first choice finish_reason without touching message content."""
+
+    if not isinstance(payload, dict):
+        return ""
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    if not isinstance(first, dict):
+        return ""
+    finish_reason = first.get("finish_reason")
+    return finish_reason.strip() if isinstance(finish_reason, str) else ""
+
+
+def _retry_delay_seconds(response: object, attempt: int) -> float:
+    """Prefer Retry-After when the gateway sends it, otherwise use backoff."""
+
+    backoff = TRANSIENT_HTTP_RETRY_DELAYS_SECONDS[attempt - 1]
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return backoff
+    try:
+        raw_value = headers.get("Retry-After")
+    except AttributeError:
+        return backoff
+    if raw_value is None or str(raw_value).strip() == "":
+        return backoff
+    try:
+        parsed = float(str(raw_value).strip())
+    except (TypeError, ValueError):
+        return backoff
+    if parsed <= 0:
+        return backoff
+    return min(parsed, MAX_RETRY_AFTER_SECONDS)
 
 
 def load_unknown_issue_ai_settings(
@@ -339,8 +432,12 @@ def load_unknown_issue_ai_settings(
         litellm_config.get("wire_api"),
         DEFAULT_WIRE_API,
     ).casefold()
-    if wire_api != DEFAULT_WIRE_API:
-        raise AIProviderConfigurationError("未知问题AI wire_api必须为responses。")
+
+    if wire_api not in {"responses", "chat_completions"}:
+        raise AIProviderConfigurationError(
+            "未知问题AI wire_api仅支持responses或chat_completions。"
+        )
+
     reasoning_effort = _first_nonempty(
         env.get("LITELLM_REASONING_EFFORT"),
         litellm_config.get("reasoning_effort"),
@@ -391,6 +488,14 @@ def load_unknown_issue_ai_settings(
     json_mode_value = env.get("UNKNOWN_ISSUE_AI_JSON_MODE")
     if json_mode_value is None:
         json_mode_value = litellm_config.get("json_mode")
+    chat_max_tokens = _positive_int(
+        _first_nonempty(
+            env.get("UNKNOWN_ISSUE_AI_CHAT_MAX_TOKENS"),
+            litellm_config.get("chat_max_tokens"),
+        ),
+        "chat_completions输出上限",
+        DEFAULT_CHAT_MAX_TOKENS,
+    )
 
     return UnknownIssueAISettings(
         base_url=base_url,
@@ -405,6 +510,7 @@ def load_unknown_issue_ai_settings(
         retrieval_mode=retrieval_mode,
         local_retrieval=local_retrieval,
         json_mode=_boolean(json_mode_value, True),
+        chat_max_tokens=chat_max_tokens,
     )
 
 
@@ -430,19 +536,40 @@ class OpenAICompatibleChatClient:
             ensure_ascii=False,
             separators=(",", ":"),
         )
-        body: dict[str, object] = {
-            "model": self.settings.model,
-            "input": [
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": user_content,
-                },
-            ],
-            "reasoning": {"effort": self.settings.reasoning_effort},
-        }
-        if self.settings.json_mode:
-            body["text"] = {"format": {"type": "json_object"}}
+        if self.settings.wire_api == "chat_completions":
+            body: dict[str, object] = {
+                "model": self.settings.model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "user",
+                        "content": user_content,
+                    },
+                ],
+            }
+
+            if self.settings.json_mode:
+                body["response_format"] = {"type": "json_object"}
+
+            # DeepSeek等推理模型在chat_completions链路上不接收reasoning参数；
+            # 推理强度由模型自身决定，这是有意行为，不是遗漏。
+            body["max_tokens"] = self.settings.chat_max_tokens
+
+        else:
+            body = {
+                "model": self.settings.model,
+                "input": [
+                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "user",
+                        "content": user_content,
+                    },
+                ],
+                "reasoning": {"effort": self.settings.reasoning_effort},
+            }
+
+            if self.settings.json_mode:
+                body["text"] = {"format": {"type": "json_object"}}
 
         encoded_body = json.dumps(body, ensure_ascii=False).encode("utf-8")
         request_character_count = len(system_prompt) + len(user_content)
@@ -511,7 +638,7 @@ class OpenAICompatibleChatClient:
                         status_code in TRANSIENT_HTTP_STATUS_CODES
                         and attempt < MAX_TRANSIENT_HTTP_ATTEMPTS
                     ):
-                        retry_delay = TRANSIENT_HTTP_RETRY_DELAYS_SECONDS[attempt - 1]
+                        retry_delay = _retry_delay_seconds(response, attempt)
                         request_logger.warning(
                             "AI call retry scheduled call=%s stage=%s next_attempt=%s/%s "
                             "delay_seconds=%.1f http_status=%s",
@@ -526,9 +653,36 @@ class OpenAICompatibleChatClient:
                         continue
                     raise error
                 response_payload = json.loads(response_body.decode("utf-8"))
-                usage_input_tokens, usage_output_tokens = _extract_responses_usage(
-                    response_payload
-                )
+
+                if self.settings.wire_api == "chat_completions":
+                    usage_input_tokens, usage_output_tokens = _extract_chat_completions_usage(
+                        response_payload
+                    )
+                else:
+                    usage_input_tokens, usage_output_tokens = _extract_responses_usage(
+                        response_payload
+                    )
+
+                if self.settings.wire_api == "chat_completions":
+                    finish_reason = _chat_completions_finish_reason(response_payload)
+                    if finish_reason == "length":
+                        request_logger.warning(
+                            "AI call truncated call=%s stage=%s input_count=%s model=%s "
+                            "max_tokens=%s finish_reason=%s completion_tokens=%s",
+                            call_number,
+                            stage,
+                            input_count,
+                            self.settings.model,
+                            self.settings.chat_max_tokens,
+                            finish_reason,
+                            usage_output_tokens,
+                        )
+                        raise AIOutputValidationError(
+                            "AI输出达到长度上限，结果被截断。请缩小批次或提高chat_max_tokens后重试。"
+                            f"（阶段：{stage}，输入数量：{input_count}，"
+                            f"max_tokens：{self.settings.chat_max_tokens}）。"
+                        )
+
                 usage_total_tokens = (
                     usage_input_tokens + usage_output_tokens
                     if usage_input_tokens is not None and usage_output_tokens is not None
@@ -590,6 +744,14 @@ class OpenAICompatibleChatClient:
                 except (UnicodeError, json.JSONDecodeError, AttributeError):
                     pass
                 if exc.status_code in TRANSIENT_HTTP_STATUS_CODES:
+                    if exc.status_code == 429:
+                        raise AIProcessingError(
+                            "AI服务触发速率限制（TPM/并发），已按退避重试3次仍失败"
+                            f"（HTTP 429，阶段：{stage}，输入数量：{input_count}，"
+                            f"请求字符数：{request_character_count}，请求字节数：{request_byte_count}）。"
+                            "请降低批次规模或稍后重试；"
+                            "如仍失败，请联系管理员确认模型配额。"
+                        ) from exc
                     raise AIProcessingError(
                         "AI服务瞬时错误连续发生3次，已停止重试"
                         f"（HTTP {exc.status_code}，阶段：{stage}，输入数量：{input_count}，"
@@ -643,9 +805,14 @@ class OpenAICompatibleChatClient:
                 f"AI服务请求未返回结果（阶段：{stage}，输入数量：{input_count}）。"
             )
 
-        content = _extract_responses_text(response_payload)
+        if self.settings.wire_api == "chat_completions":
+            content = _extract_chat_completions_text(response_payload)
+        else:
+            content = _extract_responses_text(response_payload)
+
         if not content:
-            raise AIOutputValidationError("AI服务Responses响应中缺少最终文本。")
+            raise AIOutputValidationError("AI服务响应中缺少最终文本。")
+
         return _parse_json_object(content)
 
     def _create_connection(self, parsed_endpoint) -> HTTPConnection:

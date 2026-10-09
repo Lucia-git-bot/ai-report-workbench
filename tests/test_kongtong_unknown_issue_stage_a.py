@@ -202,6 +202,8 @@ class KongtongUnknownIssueStageATests(unittest.TestCase):
         items = result["knowledge_base"]
 
         self.assertEqual(items[0]["faq_question"], "景区开放时间")
+        self.assertEqual(items[0]["knowledge_id"], 1)
+        self.assertEqual(items[0]["source_knowledge_id"], 1)
         self.assertEqual(items[0]["faq_answer"], "每日开放时间见公告。")
         self.assertEqual(items[0]["category_reference"], "开放时间")
         self.assertEqual(items[0]["similar_questions"], ["几点开门", "几点关门"])
@@ -306,6 +308,10 @@ class KongtongUnknownIssueStageATests(unittest.TestCase):
         )
         self.assertEqual(stats["knowledge_base_count"], independent_knowledge_count)
         self.assertEqual(stats["similar_question_count"], independent_similar_count)
+        self.assertEqual(
+            [item["knowledge_id"] for item in result["knowledge_base"]],
+            list(range(1, independent_knowledge_count + 1)),
+        )
 
 
 if __name__ == "__main__":

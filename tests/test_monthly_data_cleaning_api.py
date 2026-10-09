@@ -71,6 +71,27 @@ class MonthlyDataCleaningApiTests(unittest.TestCase):
             content_type="application/json",
         )
 
+    def post_preview(self, *, period_key: str = "2026-01"):
+        body, content_type = multipart_body(
+            {
+                "customer_id": "kongtong",
+                "report_type": "monthly",
+                "period_key": period_key,
+            },
+            {
+                "inbound_file": ("inbound.xlsx", self.sources[0].read_bytes()),
+                "outbound_file": ("outbound.xlsx", self.sources[1].read_bytes()),
+                "ai_file": ("ai.xlsx", self.sources[2].read_bytes()),
+                "im_file": ("im.xlsx", self.sources[3].read_bytes()),
+            },
+        )
+        return request(
+            "POST",
+            "/api/v1/monthly-data-cleaning/preview",
+            body=body,
+            content_type=content_type,
+        )
+
     def get(self, *, period_key: str = "2026-01"):
         return request(
             "GET", f"/api/v1/monthly-data-cleaning/kongtong/monthly/{period_key}"
@@ -154,6 +175,36 @@ class MonthlyDataCleaningApiTests(unittest.TestCase):
             self.store.load_data_cleaning("kongtong", "2026-01").status,
             "confirmed",
         )
+
+    def test_confirmed_month_can_run_isolated_preview_without_artifact_writes(self) -> None:
+        self.post_clean()
+        self.confirm()
+        cycle_directory = self.store.cycle_directory("kongtong", "2026-01")
+        data_path = cycle_directory / "data-cleaning.json"
+        metadata_path = cycle_directory / "data-cleaning-metadata.json"
+        before_data = data_path.read_bytes()
+        before_metadata = metadata_path.read_bytes()
+
+        status_code, _, body = self.post_preview()
+        response = json.loads(body)
+
+        self.assertEqual(status_code, 200, body.decode("utf-8"))
+        self.assertEqual(response["status"], "preview")
+        self.assertTrue(response["preview"])
+        self.assertFalse(response["persisted"])
+        self.assertEqual(response["official_artifact"]["status"], "confirmed")
+        self.assertEqual(response["data"]["inbound"]["monthly"]["total_calls"], 310)
+        self.assertEqual(data_path.read_bytes(), before_data)
+        self.assertEqual(metadata_path.read_bytes(), before_metadata)
+
+    def test_preview_is_rejected_until_month_is_confirmed(self) -> None:
+        self.post_clean()
+
+        status_code, _, body = self.post_preview()
+        detail = json.loads(body)["detail"]
+
+        self.assertEqual(status_code, 409)
+        self.assertEqual(detail["code"], "DATA_CLEANING_PREVIEW_REQUIRES_CONFIRMED")
 
     def test_invalid_period_key_returns_structured_business_error(self) -> None:
         status_code, _, body = self.post_clean(period_key="2026-1")

@@ -11,12 +11,23 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from app.services.unknown_issue_processor import GroupedIssue, KnowledgeBaseItem
 
 
 DEFAULT_LOCAL_CANDIDATE_LIMIT = 30
+
+SCENIC_CONCEPT_ALIASES: tuple[tuple[str, ...], ...] = (
+    ("门票", "购票", "票务"),
+    ("开放", "营业", "开园", "闭园"),
+    ("停车", "停车场"),
+    ("交通", "公交", "路线"),
+    ("观光车", "摆渡车"),
+    ("优惠", "免票", "优待"),
+    ("预约", "预订"),
+    ("厕所", "卫生间"),
+)
 
 
 # These are query-expansion concepts, not customer decisions.  They bridge common
@@ -71,6 +82,29 @@ class CandidateRetrievalScore:
 class CandidateRetrievalResult:
     candidates: tuple[KnowledgeBaseItem, ...]
     scores: tuple[CandidateRetrievalScore, ...]
+
+
+@dataclass(frozen=True)
+class ScenicRetrievalSettings:
+    """Kongtong-only retrieval settings; no medical aliases are inherited."""
+
+    pool_limit: int = 30
+    candidate_limit: int = 16
+    rrf_k: int = 30
+    faq_question_weight: float = 22.0
+    similar_questions_weight: float = 18.0
+    faq_answer_weight: float = 22.0
+    category_reference_weight: float = 5.0
+    alias_weight: float = 8.0
+    exact_weight: float = 0.7
+    overlap_weight: float = 0.3
+    concepts: tuple[tuple[str, ...], ...] = SCENIC_CONCEPT_ALIASES
+
+
+@dataclass(frozen=True)
+class ScenicCandidateRetrievalResult:
+    candidates: tuple[dict[str, Any], ...]
+    pool_count: int
 
 
 _ASCII_TOKEN = re.compile(r"[a-z]+|\d+")
@@ -307,3 +341,175 @@ class KnowledgeCandidateRetriever:
             ),
             scores=ordered,
         )
+
+
+class KongtongKnowledgeCandidateRetriever:
+    """Multi-field BM25/RRF recall for scenic knowledge-base records."""
+
+    def __init__(self, settings: ScenicRetrievalSettings | None = None) -> None:
+        self.settings = settings or ScenicRetrievalSettings()
+        if self.settings.pool_limit <= 0 or self.settings.candidate_limit <= 0:
+            raise ValueError("景区知识库候选数量必须大于0。")
+        if self.settings.candidate_limit > self.settings.pool_limit:
+            raise ValueError("最终AI候选数量不能大于本地候选池数量。")
+
+    def retrieve(
+        self,
+        group: Mapping[str, object],
+        knowledge_items: Sequence[Mapping[str, object]],
+    ) -> ScenicCandidateRetrievalResult:
+        if not knowledge_items:
+            return ScenicCandidateRetrievalResult(candidates=(), pool_count=0)
+
+        standard_question = str(group.get("standard_question") or "").strip()
+        representatives = [
+            str(value).strip()
+            for value in group.get("representative_questions", [])
+            if str(value or "").strip()
+        ]
+        category = str(group.get("category") or "").strip()
+        query_texts = [standard_question, *representatives]
+        query_tokens: Counter[str] = Counter()
+        for index, text in enumerate(query_texts):
+            weight = 4 if index == 0 else 1
+            for token, count in Counter(character_ngrams(text)).items():
+                query_tokens[token] += count * weight
+        category_tokens = Counter(character_ngrams(category))
+
+        def values(field: str) -> list[str]:
+            result: list[str] = []
+            for item in knowledge_items:
+                value = item.get(field)
+                if isinstance(value, list):
+                    result.append(" ".join(str(part) for part in value if str(part).strip()))
+                else:
+                    result.append(str(value or ""))
+            return result
+
+        field_texts = {
+            "faq_question": values("faq_question"),
+            "similar_questions": values("similar_questions"),
+            "faq_answer": values("faq_answer"),
+            "category_reference": values("category_reference"),
+        }
+        field_documents = {
+            field: [Counter(character_ngrams(text)) for text in texts]
+            for field, texts in field_texts.items()
+        }
+        field_weights = {
+            "faq_question": self.settings.faq_question_weight,
+            "similar_questions": self.settings.similar_questions_weight,
+            "faq_answer": self.settings.faq_answer_weight,
+            "category_reference": self.settings.category_reference_weight,
+        }
+        raw_scores: dict[str, tuple[float, ...]] = {}
+        ranks: dict[str, dict[int, int]] = {}
+        for field, documents in field_documents.items():
+            query = category_tokens if field == "category_reference" else query_tokens
+            scores = _bm25_scores(query, documents)
+            raw_scores[field] = scores
+            ranked = sorted(range(len(knowledge_items)), key=lambda i: (-scores[i], i))
+            ranks[field] = {
+                item_index: rank
+                for rank, item_index in enumerate(ranked, start=1)
+                if scores[item_index] > 0
+            }
+
+        normalized_query = "".join(normalize_text(text) for text in query_texts)
+        alias_query: Counter[str] = Counter()
+        for concept in self.settings.concepts:
+            if any(normalize_text(term) in normalized_query for term in concept):
+                for term in concept:
+                    alias_query.update(character_ngrams(term))
+        combined_documents = [
+            field_documents["faq_question"][index]
+            + field_documents["similar_questions"][index]
+            + field_documents["faq_answer"][index]
+            for index in range(len(knowledge_items))
+        ]
+        alias_scores = _bm25_scores(alias_query, combined_documents) if alias_query else tuple(0.0 for _ in knowledge_items)
+        alias_ranked = sorted(range(len(knowledge_items)), key=lambda i: (-alias_scores[i], i))
+        alias_ranks = {
+            item_index: rank
+            for rank, item_index in enumerate(alias_ranked, start=1)
+            if alias_scores[item_index] > 0
+        }
+
+        normalized_queries = [normalize_text(text) for text in query_texts if text]
+        scored: list[tuple[float, int, dict[str, Any]]] = []
+        for index, item in enumerate(knowledge_items):
+            total = 0.0
+            matched_fields: list[str] = []
+            channel_ranks: dict[str, int] = {}
+            channel_scores: dict[str, float] = {}
+            for field, weight in field_weights.items():
+                score = raw_scores[field][index]
+                channel_scores[field] = round(score, 6)
+                rank = ranks[field].get(index)
+                if rank is not None:
+                    total += weight / (self.settings.rrf_k + rank)
+                    matched_fields.append(field)
+                    channel_ranks[field] = rank
+            alias_rank = alias_ranks.get(index)
+            if alias_rank is not None:
+                total += self.settings.alias_weight / (self.settings.rrf_k + alias_rank)
+                matched_fields.append("scenic_alias")
+                channel_ranks["scenic_alias"] = alias_rank
+                channel_scores["scenic_alias"] = round(alias_scores[index], 6)
+            question_text = normalize_text(item.get("faq_question"))
+            document_text = normalize_text(
+                " ".join(
+                    [
+                        str(item.get("faq_question") or ""),
+                        " ".join(str(value) for value in item.get("similar_questions", []) or []),
+                        str(item.get("faq_answer") or ""),
+                        str(item.get("category_reference") or ""),
+                    ]
+                )
+            )
+            exact = max(
+                (1.0 if query and question_text and (query in question_text or question_text in query) else 0.0 for query in normalized_queries),
+                default=0.0,
+            )
+            overlap = max((_dice(query, document_text) for query in normalized_queries), default=0.0)
+            total += self.settings.exact_weight * exact + self.settings.overlap_weight * overlap
+            if exact:
+                matched_fields.append("text_contains")
+            if overlap:
+                matched_fields.append("character_overlap")
+            if total <= 0:
+                continue
+            candidate = {
+                "knowledge_id": item.get("knowledge_id"),
+                "faq_question": str(item.get("faq_question") or ""),
+                "faq_answer": str(item.get("faq_answer") or ""),
+                "category_reference": item.get("category_reference"),
+                "similar_questions": list(item.get("similar_questions") or []),
+                "retrieval_score": round(total, 6),
+                "matched_fields": sorted(set(matched_fields)),
+                "channel_ranks": channel_ranks,
+                "channel_scores": channel_scores,
+            }
+            scored.append((total, index, candidate))
+        scored.sort(key=lambda value: (-value[0], value[1]))
+        pool = scored[: self.settings.pool_limit]
+        candidates: list[dict[str, Any]] = []
+        for rank, (_, _, candidate) in enumerate(pool[: self.settings.candidate_limit], start=1):
+            candidates.append({**candidate, "retrieval_rank": rank})
+        return ScenicCandidateRetrievalResult(candidates=tuple(candidates), pool_count=len(pool))
+
+
+__all__ = [
+    "CandidateRetrievalResult",
+    "CandidateRetrievalScore",
+    "DEFAULT_CONCEPT_ALIASES",
+    "DEFAULT_LOCAL_CANDIDATE_LIMIT",
+    "KnowledgeCandidateRetriever",
+    "KongtongKnowledgeCandidateRetriever",
+    "LocalRetrievalSettings",
+    "SCENIC_CONCEPT_ALIASES",
+    "ScenicCandidateRetrievalResult",
+    "ScenicRetrievalSettings",
+    "character_ngrams",
+    "normalize_text",
+]

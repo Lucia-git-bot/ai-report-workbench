@@ -721,6 +721,14 @@ def _ratio(numerator: int, denominator: int, *, context: str) -> float:
     return numerator / denominator
 
 
+def _outbound_answer_rate(numerator: int, denominator: int, *, context: str) -> float | None:
+    """同仁医院呼出接通率：当天无呼出（呼出量与接通量同时为0）时记为空值，不写成0%；呼出量为0但接通量大于0仍视为异常。"""
+
+    if numerator == 0 and denominator == 0:
+        return None
+    return _ratio(numerator, denominator, context=context)
+
+
 def _relative_change(current: float | int, previous: float | int) -> float | None:
     return None if previous == 0 else (current - previous) / previous
 
@@ -765,41 +773,6 @@ def _calculate_metrics(
             if status == "接通":
                 current["outboundAnswered"] += 1
 
-    normalized: dict[date, dict[str, int | float]] = {}
-    for current_date in period_dates:
-        values = daily[current_date]
-        values["switchboardExternal"] = (
-            values["transfer400"]
-            + values["welcomeHangup"]
-            + values["officeExtension"]
-            + values["logistics"]
-        )
-        ai_resolved = int(ai_daily[current_date]["resolved"])
-        manual_total = values["serviceInbound"] - ai_resolved
-        if manual_total < 0:
-            raise DataConsistencyError(
-                f"{current_date.isoformat()}人工接入差额为负数："
-                f"呼入{values['serviceInbound']} - AI全自动解决{ai_resolved}。"
-            )
-        normalized[current_date] = {
-            **dict(values),
-            "aiSessions": int(ai_daily[current_date]["sessions"]),
-            "aiResolved": ai_resolved,
-            "manualTotal": manual_total,
-            "inboundRate": _ratio(
-                values["inboundAnswered"], values["serviceInbound"], context=f"{current_date}呼入接通率"
-            ),
-            "manualRate": _ratio(
-                values["manualAnswered"], manual_total, context=f"{current_date}人工接通率"
-            ),
-            "outboundRate": _ratio(
-                values["outboundAnswered"], values["outboundTotal"], context=f"{current_date}呼出接通率"
-            ),
-            "within20Rate": _ratio(
-                values["within20"], manual_total, context=f"{current_date}20秒接通率"
-            ),
-        }
-
     total_keys = (
         "switchboardExternal",
         "inbound400",
@@ -817,6 +790,41 @@ def _calculate_metrics(
         "aiSessions",
         "aiResolved",
     )
+    normalized: dict[date, dict[str, int | float]] = {}
+    for current_date in period_dates:
+        values = daily[current_date]
+        values["switchboardExternal"] = (
+            values["transfer400"]
+            + values["welcomeHangup"]
+            + values["officeExtension"]
+            + values["logistics"]
+        )
+        ai_resolved = int(ai_daily[current_date]["resolved"])
+        manual_total = values["serviceInbound"] - ai_resolved
+        if manual_total < 0:
+            raise DataConsistencyError(
+                f"{current_date.isoformat()}人工接入差额为负数："
+                f"呼入{values['serviceInbound']} - AI全自动解决{ai_resolved}。"
+            )
+        normalized[current_date] = {
+            **{key: int(values[key]) for key in total_keys},
+            "aiSessions": int(ai_daily[current_date]["sessions"]),
+            "aiResolved": ai_resolved,
+            "manualTotal": manual_total,
+            "inboundRate": _ratio(
+                values["inboundAnswered"], values["serviceInbound"], context=f"{current_date}呼入接通率"
+            ),
+            "manualRate": _ratio(
+                values["manualAnswered"], manual_total, context=f"{current_date}人工接通率"
+            ),
+            "outboundRate": _outbound_answer_rate(
+                values["outboundAnswered"], values["outboundTotal"], context=f"{current_date}呼出接通率"
+            ),
+            "within20Rate": _ratio(
+                values["within20"], manual_total, context=f"{current_date}20秒接通率"
+            ),
+        }
+
     totals = {key: sum(int(day[key]) for day in normalized.values()) for key in total_keys}
     totals.update(
         {

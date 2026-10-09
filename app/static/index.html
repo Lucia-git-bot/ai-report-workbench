@@ -128,7 +128,15 @@
                     <label for="kongtong-clean-period-key"><span>报告月份</span><input type="month" id="kongtong-clean-period-key" autocomplete="off" /></label>
                     <p>请选择需要处理的自然月，月份将与4份源数据中的实际日期进行校验。</p>
                   </div>
-                  <div class="clean-upload-columns kongtong-clean-upload-columns">
+                  <div class="kongtong-confirmed-readonly" id="kongtong-clean-confirmed-readonly" hidden>
+                    <div><b>该月份已有正式数据，当前为只读状态</b><p>下方展示正式清洗结果。重新测试会使用隔离运行，不会覆盖正式数据，也不会影响后续模块。</p></div>
+                    <button class="secondary-button" type="button" id="kongtong-clean-retest-button">重新测试</button>
+                  </div>
+                  <div class="kongtong-preview-notice" id="kongtong-clean-preview-notice" hidden>
+                    <div><b>重新测试模式</b><p>上传4份Excel后只生成测试结果，不会写入或修改正式artifact。</p></div>
+                    <button class="secondary-button" type="button" id="kongtong-clean-exit-preview-button">返回正式数据</button>
+                  </div>
+                  <div class="clean-upload-columns kongtong-clean-upload-columns" id="kongtong-clean-upload-grid">
                     <div class="upload-block">
                       <div class="upload-label"><span class="period-dot current"></span><div><b>呼入统计报表</b><small>上传呼入统计报表 XLS / XLSX</small></div><em>必需</em></div>
                       <div class="clean-dropzone" data-kongtong-clean-dropzone="inbound" tabindex="0" role="button" aria-label="选择呼入统计报表 Excel">
@@ -276,6 +284,15 @@
                   <label class="cycle-select-label hot-intent-month-field" id="hot-intent-month-field" hidden><span>报告月份</span><input type="month" id="hot-intent-period-key" /></label>
                 </div>
 
+                <div class="kongtong-confirmed-readonly" id="hot-intent-confirmed-readonly" hidden>
+                  <div><b>该月份热门意图已有正式结果，当前为只读状态</b><p>下方展示已确认的正式结果。重新测试会使用隔离运行，不会覆盖正式结果，也不会影响后续模块。</p></div>
+                  <button class="secondary-button" type="button" id="hot-intent-retest-button">重新测试</button>
+                </div>
+                <div class="kongtong-preview-notice" id="hot-intent-preview-notice" hidden>
+                  <div><b>重新测试模式</b><p>上传本月与上月Excel后只生成测试结果，不会写入或修改正式artifact。</p></div>
+                  <button class="secondary-button" type="button" id="hot-intent-exit-preview-button">返回正式数据</button>
+                </div>
+
                 <div class="upload-columns">
                   <div class="upload-block">
                     <div class="upload-label"><span class="period-dot current"></span><div><b id="hot-intent-current-label">本期数据</b><small id="hot-intent-current-copy">用于统计当前周期</small></div><em>必需</em></div>
@@ -402,9 +419,14 @@
                 <h2 id="unknown-question-title">未知问题分析</h2>
                 <p>识别未覆盖问题，辅助知识库优化。</p>
               </div>
+              <div class="unknown-context-card" id="kongtong-unknown-context" data-unknown-monthly-only hidden>
+                <div><span>客户</span><strong>崆峒胜境</strong></div>
+                <div><span>报告类型</span><strong>月报</strong></div>
+                <div><span>报告月份</span><strong id="kongtong-unknown-period-display">—</strong></div>
+              </div>
             </div>
 
-            <section class="unknown-process-card" aria-labelledby="unknown-process-title">
+            <section class="unknown-process-card" data-unknown-weekly-only aria-labelledby="unknown-process-title">
               <div class="unknown-process-heading">
                 <b id="unknown-process-title">分析流程</b>
                 <small>知识库匹配已整合至未知问题分析流程</small>
@@ -419,7 +441,7 @@
               </div>
             </section>
 
-            <div class="workspace-grid unknown-workspace-grid">
+            <div class="workspace-grid unknown-workspace-grid" data-unknown-weekly-only>
               <section class="panel upload-panel">
                 <div class="panel-header">
                   <div><span class="step-number">01</span><div><h3>上传分析文件</h3><p>选择未知问题与AI知识库文件，支持 XLS / XLSX</p></div></div>
@@ -498,7 +520,7 @@
               </aside>
             </div>
 
-            <section class="panel results-panel unknown-results-panel">
+            <section class="panel results-panel unknown-results-panel" data-unknown-weekly-only>
               <div class="panel-header results-heading">
                 <div><span class="step-number muted">03</span><div><h3>分析结果</h3><p id="unknown-result-description">运行分析后，可按结果类型查看并下载完整Excel</p></div></div>
                 <button class="export-button" type="button" id="unknown-download-button" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载完整分析Excel</span></button>
@@ -540,6 +562,130 @@
                 </section>
               </div>
             </section>
+            <div id="kongtong-unknown-monthly" data-unknown-monthly-only hidden>
+              <section class="unknown-process-card" aria-labelledby="kongtong-unknown-process-title">
+                <div class="unknown-process-heading">
+                  <b id="kongtong-unknown-process-title">崆峒月报未知问题分析流程</b>
+                  <small>上传两份Excel后按步骤完成审核与确认</small>
+                </div>
+                <div class="unknown-process-flow" aria-label="上传文件、问题清洗与语义归并、知识库匹配、Stage A人工审核、生成未覆盖问题、Final确认">
+                  <span>1. 上传文件</span><i aria-hidden="true">→</i>
+                  <span>2. 问题清洗与语义归并</span><i aria-hidden="true">→</i>
+                  <span>3. 知识库匹配</span><i aria-hidden="true">→</i>
+                  <span>4. Stage A人工审核</span><i aria-hidden="true">→</i>
+                  <span>5. 生成未覆盖问题</span><i aria-hidden="true">→</i>
+                  <span>6. Final确认</span>
+                </div>
+              </section>
+
+              <div class="workspace-grid unknown-workspace-grid">
+                <section class="panel upload-panel">
+                  <div class="panel-header">
+                    <div><span class="step-number">01</span><div><h3>上传分析文件</h3><p>选择报告月份并上传未知问题与景区知识库文件，支持 XLS / XLSX</p></div></div>
+                    <span class="privacy-note"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.3 7 10 4.1-1.7 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>本地处理</span>
+                  </div>
+
+                  <div class="kongtong-period-field">
+                    <label for="kongtong-unknown-period-key"><span>报告月份</span><input type="month" id="kongtong-unknown-period-key" autocomplete="off" /></label>
+                    <p>选择自然月后上传未知问题Excel与景区知识库Excel即可开始分析。</p>
+                  </div>
+
+
+                  <div class="upload-columns">
+                    <div class="upload-block">
+                      <div class="upload-label"><span class="period-dot current"></span><div><b>未知问题Excel</b><small>游客自然语言未知问题记录</small></div><em>必需</em></div>
+                      <div class="unknown-dropzone" data-kongtong-unknown-dropzone="unknown" tabindex="0" role="button" aria-label="选择未知问题 Excel">
+                        <input type="file" id="kongtong-unknown-issue-file" accept=".xlsx,.xls" hidden />
+                        <div class="drop-empty">
+                          <span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span>
+                          <b>拖放文件到这里</b>
+                          <p>或 <u>点击浏览本地文件</u></p>
+                          <small>单个文件不超过 50 MB</small>
+                        </div>
+                        <div class="file-selected" hidden>
+                          <span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span>
+                          <div><b class="file-name"></b><small class="file-size"></small></div>
+                          <button class="remove-file" type="button" aria-label="移除未知问题文件"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="upload-block">
+                      <div class="upload-label"><span class="period-dot previous"></span><div><b>景区知识库Excel</b><small>用于判断现有FAQ覆盖情况</small></div><em>必需</em></div>
+                      <div class="unknown-dropzone" data-kongtong-unknown-dropzone="knowledge" tabindex="0" role="button" aria-label="选择景区知识库 Excel">
+                        <input type="file" id="kongtong-unknown-knowledge-file" accept=".xlsx,.xls" hidden />
+                        <div class="drop-empty">
+                          <span class="upload-icon"><svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L8 9m4-4 4 4M5 15v4h14v-4"/></svg></span>
+                          <b>拖放文件到这里</b>
+                          <p>或 <u>点击浏览本地文件</u></p>
+                          <small>单个文件不超过 50 MB</small>
+                        </div>
+                        <div class="file-selected" hidden>
+                          <span class="excel-icon"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 12l5 5m0-5-5 5"/></svg></span>
+                          <div><b class="file-name"></b><small class="file-size"></small></div>
+                          <button class="remove-file" type="button" aria-label="移除景区知识库文件"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="rule-callout ready unknown-rule-callout">
+                    <div class="callout-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></div>
+                    <div><b>崆峒月报未知问题流程</b><p>Stage A输出13列人工审核结果，Stage B只保留真正缺失的知识缺口。</p></div>
+                  </div>
+
+                  <div class="analysis-error" id="kongtong-unknown-error" role="alert" hidden></div>
+                  <div class="panel-actions">
+                    <p id="kongtong-unknown-file-readiness"><span>0 / 2</span> 项文件已选择</p>
+                    <button class="primary-button" type="button" id="kongtong-unknown-analyze-button" disabled>
+                      <svg viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8m0-12.8-2.8 2.8m-7.2 7.2-2.8 2.8"/></svg>
+                      <span>请先选择两个文件</span>
+                    </button>
+                  </div>
+                </section>
+
+                <aside class="panel readiness-panel">
+                  <div class="panel-header compact">
+                    <div><span class="step-number">02</span><div><h3>分析准备度</h3><p>运行分析前的必要条件</p></div></div>
+                  </div>
+                  <div class="readiness-score"><div class="score-ring" id="kongtong-unknown-score-ring"><span><span id="kongtong-unknown-score-value">0</span><small>%</small></span></div><div><b id="kongtong-unknown-readiness-title">等待准备</b><p id="kongtong-unknown-readiness-copy">请选择报告月份并补充两份分析文件</p></div></div>
+                  <div class="requirements-mini">
+                    <div data-kongtong-unknown-requirement="period"><i></i><span>报告月份</span><em>待选择</em></div>
+                    <div data-kongtong-unknown-requirement="unknown"><i></i><span>未知问题文件</span><em>待选择</em></div>
+                    <div data-kongtong-unknown-requirement="knowledge"><i></i><span>景区知识库文件</span><em>待选择</em></div>
+                    <div class="done" data-kongtong-unknown-requirement="rules"><i><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/></svg></i><span>分析规则</span><em>已配置</em></div>
+                  </div>
+                  <div class="clean-status-card" id="kongtong-unknown-status-card" data-status="empty"><i></i><div><b id="kongtong-unknown-status-title">等待上传</b><p id="kongtong-unknown-status-copy">选择报告月份后读取该月份状态</p></div></div>
+                </aside>
+              </div>
+              <section class="panel results-panel unknown-results-panel">
+                <div class="panel-header results-heading">
+                  <div><span class="step-number muted">03</span><div><h3 id="kongtong-unknown-result-title">Stage A 审核结果</h3><p id="kongtong-unknown-result-description">运行Stage A分析后，将在此展示13列审核结果</p></div></div>
+                  <div class="unknown-result-actions">
+                    <button class="export-button" type="button" id="kongtong-unknown-stage-a-download" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载Stage A审核Excel</span></button>
+                    <button class="export-button" type="button" id="kongtong-unknown-final-download" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></svg><span>下载最终Excel</span></button>
+                  </div>
+                </div>
+
+                <div class="unknown-result-placeholder" id="kongtong-unknown-result-placeholder">
+                  <span><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M8 8h8m-8 4h8m-8 4h5"/></svg></span>
+                  <b id="kongtong-unknown-empty-title">结果区等待数据</b>
+                  <p id="kongtong-unknown-empty-copy">选择报告月份并上传两份Excel后运行Stage A分析。</p>
+                </div>
+
+                <div id="kongtong-unknown-stage-a-results" hidden>
+                  <div class="unknown-stage-banner" id="kongtong-unknown-stage-a-banner" data-status="draft"><i></i><div><b id="kongtong-unknown-stage-a-banner-title">Stage A 待确认</b><p id="kongtong-unknown-stage-a-banner-copy">请审核下方13列匹配结果，确认后即可生成最终未覆盖问题。</p></div><button class="primary-button" type="button" id="kongtong-unknown-stage-a-confirm"><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/><circle cx="12" cy="12" r="9"/></svg><span>确认Stage A结果</span></button><button class="primary-button" type="button" id="kongtong-unknown-stage-b-run" hidden><svg viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8m0-12.8-2.8 2.8m-7.2 7.2-2.8 2.8"/></svg><span>生成未覆盖问题</span></button></div>
+                  <div class="unknown-stage-metrics" id="kongtong-unknown-stage-a-metrics"></div>
+                  <div class="unknown-table-wrap"><table class="unknown-result-table unknown-stage-a-table"><thead><tr id="kongtong-unknown-stage-a-head"></tr></thead><tbody id="kongtong-unknown-stage-a-body"></tbody></table></div>
+                </div>
+
+                <div id="kongtong-unknown-final-results" hidden>
+                  <div class="unknown-stage-banner" id="kongtong-unknown-final-banner" data-status="draft"><i></i><div><b id="kongtong-unknown-final-banner-title">最终结果待确认</b><p id="kongtong-unknown-final-banner-copy">确认后，该结果可供月报生成读取。</p></div><button class="primary-button" type="button" id="kongtong-unknown-final-confirm"><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/><circle cx="12" cy="12" r="9"/></svg><span>确认最终结果</span></button></div>
+                  <h4 class="unknown-stage-heading">最终知识库未覆盖问题</h4>
+                  <div class="unknown-table-wrap"><table class="unknown-result-table"><thead><tr><th>序号</th><th>分类</th><th>游客自然问法</th><th>当前状态</th></tr></thead><tbody id="kongtong-unknown-final-body"></tbody></table></div>
+                </div>
+              </section>
+            </div>
           </section>
 
           <section class="view" id="view-weekly-report" aria-labelledby="weekly-report-title">

@@ -32,10 +32,27 @@ HOT_INTENT_DATA_FILENAME = "hot-intent.json"
 HOT_INTENT_METADATA_FILENAME = "hot-intent-metadata.json"
 DATA_CLEANING_DATA_FILENAME = "data-cleaning.json"
 DATA_CLEANING_METADATA_FILENAME = "data-cleaning-metadata.json"
+UNKNOWN_ISSUE_STAGE_A_DATA_FILENAME = "unknown-issue-stage-a.json"
+UNKNOWN_ISSUE_STAGE_A_METADATA_FILENAME = "unknown-issue-stage-a-metadata.json"
+UNKNOWN_ISSUE_STAGE_A_INPUT_FILENAME = "unknown-issue-stage-a-input.json"
+UNKNOWN_ISSUE_FINAL_DATA_FILENAME = "unknown-issue-final.json"
+UNKNOWN_ISSUE_FINAL_METADATA_FILENAME = "unknown-issue-final-metadata.json"
 
 
 class MonthlyDataCleaningConfirmedOverwriteError(ReportCycleIntegrityError):
     """A confirmed monthly cleaning artifact requires an explicit reopen action."""
+
+
+class MonthlyHotIntentConfirmedOverwriteError(ReportCycleIntegrityError):
+    """A confirmed monthly hot-intent artifact cannot be silently overwritten."""
+
+
+class MonthlyUnknownIssueStageAConfirmedOverwriteError(ReportCycleIntegrityError):
+    """A confirmed Stage A review cannot be silently overwritten."""
+
+
+class MonthlyUnknownIssueFinalConfirmedOverwriteError(ReportCycleIntegrityError):
+    """A confirmed Stage B final artifact cannot be silently overwritten."""
 
 
 def normalize_period_key(value: object) -> str:
@@ -246,26 +263,33 @@ class MonthlyReportCycleStore:
         metadata_path = directory / HOT_INTENT_METADATA_FILENAME
         now = _utc_now()
         created_at = now
-        if metadata_path.is_file():
-            try:
-                created_at = str(json.loads(metadata_path.read_text("utf-8")).get("createdAt") or now)
-            except (OSError, UnicodeError, json.JSONDecodeError):
-                created_at = now
         data_bytes = _json_bytes(payload)
-        metadata = {
-            "schemaVersion": METADATA_SCHEMA_VERSION,
-            "customerId": canonical_id,
-            "reportType": "monthly",
-            "periodKey": normalized_period,
-            "module": "hotIntent",
-            "status": "draft",
-            "createdAt": created_at,
-            "updatedAt": now,
-            "confirmedAt": None,
-            "sourceFiles": [dict(item) for item in source_files],
-            "dataSha256": _sha256(data_bytes),
-        }
         with self._lock:
+            data_path = directory / HOT_INTENT_DATA_FILENAME
+            if data_path.exists() != metadata_path.exists():
+                raise ReportCycleIntegrityError("月报热门意图artifact文件不完整，禁止覆盖。")
+            if metadata_path.is_file():
+                existing = self.load_hot_intent(
+                    canonical_id, normalized_period, require_confirmed=False
+                )
+                if existing.status == "confirmed":
+                    raise MonthlyHotIntentConfirmedOverwriteError(
+                        "该月报周期的热门意图结果已经确认，禁止无提示覆盖。"
+                    )
+                created_at = str(existing.metadata.get("createdAt") or now)
+            metadata = {
+                "schemaVersion": METADATA_SCHEMA_VERSION,
+                "customerId": canonical_id,
+                "reportType": "monthly",
+                "periodKey": normalized_period,
+                "module": "hotIntent",
+                "status": "draft",
+                "createdAt": created_at,
+                "updatedAt": now,
+                "confirmedAt": None,
+                "sourceFiles": [dict(item) for item in source_files],
+                "dataSha256": _sha256(data_bytes),
+            }
             self._atomic_write(directory / HOT_INTENT_DATA_FILENAME, data_bytes)
             self._atomic_write(metadata_path, _json_bytes(metadata))
         return ReportCycleArtifactRecord(data=payload, metadata=metadata)
@@ -409,6 +433,331 @@ class MonthlyReportCycleStore:
             self._atomic_write(path, _json_bytes(metadata))
         return ReportCycleArtifactRecord(data=record.data, metadata=metadata)
 
+    def save_unknown_issue_stage_a_draft(
+        self,
+        customer_id: str,
+        period_key: str,
+        data: Mapping[str, Any],
+    ) -> ReportCycleArtifactRecord:
+        from app.services.kongtong_unknown_issue_coverage import (
+            KongtongCoverageInputError,
+            immutable_review_source_sha256,
+            validate_kongtong_stage_a_review,
+        )
+
+        canonical_id = canonical_customer_id(customer_id)
+        normalized_period = normalize_period_key(period_key)
+        if canonical_id != "kongtong":
+            raise ReportCycleIntegrityError("未知问题阶段A月度artifact当前仅支持崆峒胜境。")
+        payload = deepcopy(dict(data))
+        try:
+            validate_kongtong_stage_a_review(payload)
+        except KongtongCoverageInputError as exc:
+            raise ReportCycleIntegrityError(f"未知问题阶段A结果无效：{exc}") from exc
+        if payload.get("period_key") != normalized_period:
+            raise ReportCycleIntegrityError("未知问题阶段A结果与目标月份不一致。")
+        lineage = payload.get("source_lineage")
+        if not isinstance(lineage, Mapping):
+            raise ReportCycleIntegrityError("未知问题阶段A结果缺少来源追溯信息。")
+        required_hashes = (
+            "unknown_source_sha256",
+            "knowledge_base_sha256",
+            "semantic_result_sha256",
+        )
+        if any(re.fullmatch(r"[0-9a-f]{64}", str(lineage.get(key) or "")) is None for key in required_hashes):
+            raise ReportCycleIntegrityError("未知问题阶段A来源SHA256不完整。")
+
+        directory = self.cycle_directory(canonical_id, normalized_period)
+        data_path = directory / UNKNOWN_ISSUE_STAGE_A_DATA_FILENAME
+        metadata_path = directory / UNKNOWN_ISSUE_STAGE_A_METADATA_FILENAME
+        data_bytes = _json_bytes(payload)
+        immutable_sha = immutable_review_source_sha256(payload)
+        with self._lock:
+            now = _utc_now()
+            created_at = now
+            if data_path.exists() != metadata_path.exists():
+                raise ReportCycleIntegrityError("未知问题阶段A artifact文件不完整，禁止覆盖。")
+            if metadata_path.is_file():
+                existing = self.load_unknown_issue_stage_a(
+                    canonical_id, normalized_period, require_confirmed=False
+                )
+                if existing.status == "confirmed":
+                    raise MonthlyUnknownIssueStageAConfirmedOverwriteError(
+                        "该月份未知问题阶段A结果已经确认，禁止无提示覆盖。"
+                    )
+                if existing.metadata.get("immutableSourceSha256") != immutable_sha:
+                    raise ReportCycleIntegrityError(
+                        "人工审核不得修改原始问题、source_order或频次来源。"
+                    )
+                created_at = str(existing.metadata.get("createdAt") or now)
+            metadata = {
+                "schemaVersion": METADATA_SCHEMA_VERSION,
+                "customerId": canonical_id,
+                "reportType": "monthly",
+                "periodKey": normalized_period,
+                "module": "unknownIssueStageA",
+                "status": "draft",
+                "createdAt": created_at,
+                "updatedAt": now,
+                "confirmedAt": None,
+                "unknownSourceSha256": lineage["unknown_source_sha256"],
+                "knowledgeBaseSha256": lineage["knowledge_base_sha256"],
+                "semanticResultSha256": lineage["semantic_result_sha256"],
+                "immutableSourceSha256": immutable_sha,
+                "resultSha256": _sha256(data_bytes),
+            }
+            self._atomic_write(data_path, data_bytes)
+            self._atomic_write(metadata_path, _json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=payload, metadata=metadata)
+
+    def save_unknown_issue_stage_a_input(
+        self,
+        customer_id: str,
+        period_key: str,
+        data: Mapping[str, Any],
+    ) -> Path:
+        """Persist the normalized Stage A input so Stage B can reuse its knowledge base.
+
+        This is a working file, not a reviewable artifact: it carries no status
+        and is only written while Stage A is still a draft.
+        """
+
+        canonical_id = canonical_customer_id(customer_id)
+        normalized_period = normalize_period_key(period_key)
+        if canonical_id != "kongtong":
+            raise ReportCycleIntegrityError("未知问题阶段A输入当前仅支持崆峒胜境。")
+        payload = deepcopy(dict(data))
+        if payload.get("period_key") != normalized_period:
+            raise ReportCycleIntegrityError("未知问题阶段A输入与目标月份不一致。")
+        directory = self.cycle_directory(canonical_id, normalized_period)
+        path = directory / UNKNOWN_ISSUE_STAGE_A_INPUT_FILENAME
+        with self._lock:
+            self._atomic_write(path, _json_bytes(payload))
+        return path
+
+    def load_unknown_issue_stage_a_input(
+        self, customer_id: str, period_key: str
+    ) -> dict[str, Any]:
+        canonical_id = canonical_customer_id(customer_id)
+        normalized_period = normalize_period_key(period_key)
+        directory = self.cycle_directory(canonical_id, normalized_period)
+        path = directory / UNKNOWN_ISSUE_STAGE_A_INPUT_FILENAME
+        if not path.is_file():
+            raise ReportCycleNotFoundError(
+                f"未找到{canonical_id} {normalized_period}的未知问题阶段A原始输入。"
+            )
+        try:
+            payload = json.loads(path.read_text("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ReportCycleIntegrityError("未知问题阶段A原始输入损坏或无法读取。") from exc
+        if not isinstance(payload, dict):
+            raise ReportCycleIntegrityError("未知问题阶段A原始输入必须是JSON对象。")
+        return payload
+
+    def load_unknown_issue_stage_a(
+        self,
+        customer_id: str,
+        period_key: str,
+        *,
+        require_confirmed: bool = True,
+    ) -> ReportCycleArtifactRecord:
+        from app.services.kongtong_unknown_issue_coverage import (
+            KongtongCoverageInputError,
+            immutable_review_source_sha256,
+            validate_kongtong_stage_a_review,
+        )
+
+        canonical_id = canonical_customer_id(customer_id)
+        normalized_period = normalize_period_key(period_key)
+        directory = self.cycle_directory(canonical_id, normalized_period)
+        data_path = directory / UNKNOWN_ISSUE_STAGE_A_DATA_FILENAME
+        metadata_path = directory / UNKNOWN_ISSUE_STAGE_A_METADATA_FILENAME
+        if not data_path.is_file() or not metadata_path.is_file():
+            raise ReportCycleNotFoundError(
+                f"未找到{canonical_id} {normalized_period}的未知问题阶段A结果。"
+            )
+        try:
+            data_bytes = data_path.read_bytes()
+            data = json.loads(data_bytes.decode("utf-8"))
+            metadata = json.loads(metadata_path.read_text("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ReportCycleIntegrityError("未知问题阶段A artifact损坏或无法读取。") from exc
+        try:
+            validate_kongtong_stage_a_review(data)
+        except KongtongCoverageInputError as exc:
+            raise ReportCycleIntegrityError(f"未知问题阶段A结果无效：{exc}") from exc
+        if (
+            metadata.get("schemaVersion") != METADATA_SCHEMA_VERSION
+            or metadata.get("customerId") != canonical_id
+            or metadata.get("reportType") != "monthly"
+            or metadata.get("periodKey") != normalized_period
+            or metadata.get("module") != "unknownIssueStageA"
+            or data.get("period_key") != normalized_period
+        ):
+            raise ReportCycleIntegrityError("未知问题阶段A目录、数据与metadata身份不一致。")
+        status = metadata.get("status")
+        confirmed_at = metadata.get("confirmedAt")
+        if status not in {"draft", "confirmed"} or (
+            status == "draft" and confirmed_at is not None
+        ) or (status == "confirmed" and not confirmed_at):
+            raise ReportCycleIntegrityError("未知问题阶段A审核状态无效。")
+        if metadata.get("resultSha256") != _sha256(data_bytes):
+            raise ReportCycleIntegrityError("未知问题阶段A结果SHA256校验失败。")
+        lineage = data.get("source_lineage") or {}
+        for data_key, metadata_key in (
+            ("unknown_source_sha256", "unknownSourceSha256"),
+            ("knowledge_base_sha256", "knowledgeBaseSha256"),
+            ("semantic_result_sha256", "semanticResultSha256"),
+        ):
+            if lineage.get(data_key) != metadata.get(metadata_key):
+                raise ReportCycleIntegrityError("未知问题阶段A来源SHA256与metadata不一致。")
+        if metadata.get("immutableSourceSha256") != immutable_review_source_sha256(data):
+            raise ReportCycleIntegrityError("未知问题阶段A不可编辑来源字段已被修改。")
+        if require_confirmed and status != "confirmed":
+            raise ReportCycleNotConfirmedError("该月份未知问题阶段A结果仍为待确认状态。")
+        return ReportCycleArtifactRecord(data=data, metadata=metadata)
+
+    def confirm_unknown_issue_stage_a(
+        self, customer_id: str, period_key: str
+    ) -> ReportCycleArtifactRecord:
+        with self._lock:
+            record = self.load_unknown_issue_stage_a(
+                customer_id, period_key, require_confirmed=False
+            )
+            if record.status != "draft":
+                raise ReportCycleIntegrityError("该月份未知问题阶段A结果不是待确认状态。")
+            metadata = deepcopy(dict(record.metadata))
+            now = _utc_now()
+            metadata.update(status="confirmed", updatedAt=now, confirmedAt=now)
+            path = self.cycle_directory(customer_id, period_key) / UNKNOWN_ISSUE_STAGE_A_METADATA_FILENAME
+            self._atomic_write(path, _json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=record.data, metadata=metadata)
+
+    def save_unknown_issue_final_draft(
+        self, customer_id: str, period_key: str, data: Mapping[str, Any]
+    ) -> ReportCycleArtifactRecord:
+        from app.services.kongtong_unknown_issue_stage_b import validate_kongtong_unknown_issue_final
+
+        canonical_id = canonical_customer_id(customer_id)
+        normalized_period = normalize_period_key(period_key)
+        if canonical_id != "kongtong":
+            raise ReportCycleIntegrityError("未知问题final artifact当前仅支持崆峒胜境。")
+        payload = deepcopy(dict(data))
+        payload["status"] = "draft"
+        try:
+            validate_kongtong_unknown_issue_final(payload)
+        except Exception as exc:
+            raise ReportCycleIntegrityError(f"未知问题final结果无效：{exc}") from exc
+        if payload.get("period_key") != normalized_period:
+            raise ReportCycleIntegrityError("未知问题final结果与目标月份不一致。")
+        lineage = payload["source_lineage"]
+        directory = self.cycle_directory(canonical_id, normalized_period)
+        data_path = directory / UNKNOWN_ISSUE_FINAL_DATA_FILENAME
+        metadata_path = directory / UNKNOWN_ISSUE_FINAL_METADATA_FILENAME
+        with self._lock:
+            now = _utc_now()
+            created_at = now
+            if data_path.exists() != metadata_path.exists():
+                raise ReportCycleIntegrityError("未知问题final artifact文件不完整，禁止覆盖。")
+            if metadata_path.is_file():
+                existing = self.load_unknown_issue_final(canonical_id, normalized_period, require_confirmed=False)
+                if existing.status == "confirmed":
+                    raise MonthlyUnknownIssueFinalConfirmedOverwriteError("该月份未知问题final已经确认，禁止无提示覆盖。")
+                created_at = str(existing.metadata.get("createdAt") or now)
+            data_bytes = _json_bytes(payload)
+            metadata = {
+                "schemaVersion": METADATA_SCHEMA_VERSION,
+                "customerId": canonical_id,
+                "displayName": payload["display_name"],
+                "reportType": "monthly",
+                "periodKey": normalized_period,
+                "module": "unknownIssueFinal",
+                "status": "draft",
+                "createdAt": created_at,
+                "updatedAt": now,
+                "confirmedAt": None,
+                "stageAResultSha256": lineage["stage_a_result_sha256"],
+                "stageAKnowledgeSha256": lineage["stage_a_knowledge_sha256"],
+                "stageBKnowledgeSha256": lineage["stage_b_knowledge_sha256"],
+                "knowledgeVersionChanged": lineage["knowledge_version_changed"],
+                "finalResultSha256": _sha256(data_bytes),
+                # Compatibility with the existing monthly-report dependency reader.
+                "dataSha256": _sha256(data_bytes),
+            }
+            self._atomic_write(data_path, data_bytes)
+            self._atomic_write(metadata_path, _json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=payload, metadata=metadata)
+
+    def load_unknown_issue_final(
+        self, customer_id: str, period_key: str, *, require_confirmed: bool = True
+    ) -> ReportCycleArtifactRecord:
+        from app.services.kongtong_unknown_issue_stage_b import validate_kongtong_unknown_issue_final
+
+        canonical_id = canonical_customer_id(customer_id)
+        normalized_period = normalize_period_key(period_key)
+        directory = self.cycle_directory(canonical_id, normalized_period)
+        data_path = directory / UNKNOWN_ISSUE_FINAL_DATA_FILENAME
+        metadata_path = directory / UNKNOWN_ISSUE_FINAL_METADATA_FILENAME
+        if not data_path.is_file() or not metadata_path.is_file():
+            raise ReportCycleNotFoundError(f"未找到{canonical_id} {normalized_period}的未知问题final结果。")
+        try:
+            data_bytes = data_path.read_bytes()
+            data = json.loads(data_bytes.decode("utf-8"))
+            metadata = json.loads(metadata_path.read_text("utf-8"))
+            validate_kongtong_unknown_issue_final(data)
+        except Exception as exc:
+            if isinstance(exc, (ReportCycleIntegrityError, ReportCycleNotFoundError)):
+                raise
+            raise ReportCycleIntegrityError(f"未知问题final artifact损坏或无效：{exc}") from exc
+        if (
+            metadata.get("schemaVersion") != METADATA_SCHEMA_VERSION
+            or metadata.get("customerId") != canonical_id
+            or metadata.get("reportType") != "monthly"
+            or metadata.get("periodKey") != normalized_period
+            or metadata.get("module") != "unknownIssueFinal"
+            or data.get("period_key") != normalized_period
+        ):
+            raise ReportCycleIntegrityError("未知问题final目录、数据与metadata身份不一致。")
+        status = metadata.get("status")
+        if status not in {"draft", "confirmed"} or data.get("status") != status:
+            raise ReportCycleIntegrityError("未知问题final状态不一致。")
+        if status == "confirmed" and not metadata.get("confirmedAt"):
+            raise ReportCycleIntegrityError("未知问题final确认时间缺失。")
+        actual = _sha256(data_bytes)
+        if metadata.get("finalResultSha256") != actual or metadata.get("dataSha256") != actual:
+            raise ReportCycleIntegrityError("未知问题final SHA256校验失败。")
+        lineage = data["source_lineage"]
+        for data_key, metadata_key in (
+            ("stage_a_result_sha256", "stageAResultSha256"),
+            ("stage_a_knowledge_sha256", "stageAKnowledgeSha256"),
+            ("stage_b_knowledge_sha256", "stageBKnowledgeSha256"),
+            ("knowledge_version_changed", "knowledgeVersionChanged"),
+        ):
+            if lineage.get(data_key) != metadata.get(metadata_key):
+                raise ReportCycleIntegrityError("未知问题final来源SHA与metadata不一致。")
+        if require_confirmed and status != "confirmed":
+            raise ReportCycleNotConfirmedError("该月份未知问题final结果仍为待确认状态。")
+        return ReportCycleArtifactRecord(data=data, metadata=metadata)
+
+    def confirm_unknown_issue_final(self, customer_id: str, period_key: str) -> ReportCycleArtifactRecord:
+        with self._lock:
+            record = self.load_unknown_issue_final(customer_id, period_key, require_confirmed=False)
+            if record.status != "draft":
+                raise ReportCycleIntegrityError("该月份未知问题final结果不是待确认状态。")
+            data = deepcopy(dict(record.data))
+            metadata = deepcopy(dict(record.metadata))
+            data["status"] = "confirmed"
+            data_bytes = _json_bytes(data)
+            now = _utc_now()
+            metadata.update(
+                status="confirmed", updatedAt=now, confirmedAt=now,
+                finalResultSha256=_sha256(data_bytes), dataSha256=_sha256(data_bytes),
+            )
+            directory = self.cycle_directory(customer_id, period_key)
+            self._atomic_write(directory / UNKNOWN_ISSUE_FINAL_DATA_FILENAME, data_bytes)
+            self._atomic_write(directory / UNKNOWN_ISSUE_FINAL_METADATA_FILENAME, _json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=data, metadata=metadata)
+
 
 __all__ = [
     "DATA_CLEANING_DATA_FILENAME",
@@ -417,7 +766,15 @@ __all__ = [
     "MONTHLY_DATA_CLEANING_SCHEMA_VERSION",
     "MONTHLY_HOT_INTENT_SCHEMA_VERSION",
     "MonthlyDataCleaningConfirmedOverwriteError",
+    "MonthlyHotIntentConfirmedOverwriteError",
+    "MonthlyUnknownIssueStageAConfirmedOverwriteError",
+    "MonthlyUnknownIssueFinalConfirmedOverwriteError",
     "MonthlyReportCycleStore",
+    "UNKNOWN_ISSUE_STAGE_A_DATA_FILENAME",
+    "UNKNOWN_ISSUE_STAGE_A_INPUT_FILENAME",
+    "UNKNOWN_ISSUE_STAGE_A_METADATA_FILENAME",
+    "UNKNOWN_ISSUE_FINAL_DATA_FILENAME",
+    "UNKNOWN_ISSUE_FINAL_METADATA_FILENAME",
     "monthly_date_range",
     "normalize_period_key",
 ]

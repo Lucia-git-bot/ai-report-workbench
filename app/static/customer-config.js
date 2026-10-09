@@ -77,6 +77,16 @@ export const CUSTOMER_CONFIGS = Object.freeze([
     name: "海昌集团",
     reports: { monthly: { features: ["hot_intent"] } },
   },
+  {
+    id: "changsha-ice-world",
+    name: "长沙冰雪世界",
+    reports: { monthly: { features: ["hot_intent"] } },
+  },
+  {
+    id: "ocean-kingdom",
+    name: "海洋王国",
+    reports: { monthly: { features: ["hot_intent"] } },
+  },
 ]);
 
 export const CUSTOMER_ID_ALIASES = Object.freeze({
@@ -89,6 +99,8 @@ export const CUSTOMER_ID_ALIASES = Object.freeze({
   lingshan: "lingshan",
   nianhuawan: "nianhuawan",
   nishan: "nishan",
+  "changsha-ice-world": "changsha-ice-world",
+  "ocean-kingdom": "ocean-kingdom",
 });
 
 export function canonicalCustomerId(customerId) {

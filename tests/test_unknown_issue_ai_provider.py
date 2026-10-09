@@ -1059,5 +1059,339 @@ class RetrievalModeTests(unittest.TestCase):
         self.assertNotIn("super-secret-value", repr(usage))
 
 
+class FakeChatCompletionsServer:
+    """Minimal OpenAI chat/completions server for DeepSeek compatibility tests."""
+
+    def __init__(self, responses: list[dict]) -> None:
+        self.responses = list(responses)
+        self.requests: list[dict] = []
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                request_payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                owner.requests.append(
+                    {
+                        "path": self.path,
+                        "authorization": self.headers.get("Authorization"),
+                        "username": self.headers.get("UserName"),
+                        "payload": request_payload,
+                    }
+                )
+                response_content = owner.responses.pop(0)
+                if "__http_status__" in response_content:
+                    encoded = json.dumps(
+                        {
+                            "error": {
+                                "message": response_content.get("message", "request failed")
+                            }
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    self.send_response(int(response_content["__http_status__"]))
+                    self.send_header("Content-Type", "application/json")
+                    if "__retry_after__" in response_content:
+                        self.send_header(
+                            "Retry-After", str(response_content["__retry_after__"])
+                        )
+                    self.send_header("Content-Length", str(len(encoded)))
+                    self.end_headers()
+                    self.wfile.write(encoded)
+                    return
+                response_payload = {
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion",
+                    "model": request_payload.get("model", "test-model"),
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": json.dumps(
+                                    response_content["content"], ensure_ascii=False
+                                ),
+                            },
+                            "finish_reason": response_content.get(
+                                "__finish_reason__", "stop"
+                            ),
+                        }
+                    ],
+                }
+                if "__usage__" in response_content:
+                    response_payload["usage"] = response_content["__usage__"]
+                encoded = json.dumps(response_payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format: str, *args) -> None:
+                return
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def base_url(self) -> str:
+        host, port = self.server.server_address
+        return f"http://{host}:{port}/v1"
+
+    def __enter__(self) -> "FakeChatCompletionsServer":
+        self.thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+def chat_settings(server: "FakeChatCompletionsServer", **overrides: object) -> UnknownIssueAISettings:
+    values: dict[str, object] = {
+        "base_url": server.base_url,
+        "api_key": "test-secret",
+        "username": "test-user",
+        "model": "deepseek-v4-pro",
+        "wire_api": "chat_completions",
+        "timeout_seconds": 5,
+    }
+    values.update(overrides)
+    return UnknownIssueAISettings(**values)
+
+
+class ChatCompletionsCompatibilityTests(unittest.TestCase):
+    def test_chat_request_body_includes_configured_max_tokens(self) -> None:
+        responses = [
+            {
+                "content": {"ok": True},
+                "__finish_reason__": "stop",
+                "__usage__": {"prompt_tokens": 10, "completion_tokens": 5},
+            }
+        ]
+        with FakeChatCompletionsServer(responses) as server:
+            client = OpenAICompatibleChatClient(chat_settings(server))
+            result = client.complete_json(
+                system_prompt="test",
+                user_payload={"test": True},
+                stage="chat-请求体测试",
+                input_count=1,
+            )
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(len(server.requests), 1)
+        request = server.requests[0]
+        self.assertEqual(request["path"], "/v1/chat/completions")
+        self.assertEqual(request["payload"]["max_tokens"], 8192)
+        self.assertEqual(request["payload"]["model"], "deepseek-v4-pro")
+        self.assertEqual(
+            [message["role"] for message in request["payload"]["messages"]],
+            ["system", "user"],
+        )
+        self.assertEqual(
+            request["payload"]["response_format"], {"type": "json_object"}
+        )
+        self.assertNotIn("reasoning", request["payload"])
+        self.assertNotIn("input", request["payload"])
+
+    def test_chat_max_tokens_can_be_overridden_by_config_and_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = Path(temp_dir) / "ai.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "unknown_issue": {
+                            "provider": "litellm",
+                            "wire_api": "chat_completions",
+                            "chat_max_tokens": 4096,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            from_config = load_unknown_issue_ai_settings(
+                {"LITELLM_API_KEY": "test-secret"}, config_path=config
+            )
+            from_environment = load_unknown_issue_ai_settings(
+                {
+                    "LITELLM_API_KEY": "test-secret",
+                    "UNKNOWN_ISSUE_AI_CHAT_MAX_TOKENS": "16384",
+                },
+                config_path=config,
+            )
+        self.assertEqual(from_config.chat_max_tokens, 4096)
+        self.assertEqual(from_environment.chat_max_tokens, 16384)
+
+    def test_chat_max_tokens_defaults_to_8192(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = Path(temp_dir) / "ai.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "unknown_issue": {
+                            "provider": "litellm",
+                            "wire_api": "chat_completions",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            settings = load_unknown_issue_ai_settings(
+                {"LITELLM_API_KEY": "test-secret"}, config_path=config
+            )
+        self.assertEqual(settings.chat_max_tokens, 8192)
+
+    def test_responses_request_body_is_unaffected_by_chat_max_tokens(self) -> None:
+        with FakeOpenAIServer([{"status": "OK"}]) as server:
+            settings = UnknownIssueAISettings(
+                base_url=server.base_url,
+                api_key="test-secret",
+                username="test-user",
+                model="test-model",
+                wire_api="responses",
+                chat_max_tokens=1024,
+            )
+            OpenAICompatibleChatClient(settings).complete_json(
+                system_prompt="test",
+                user_payload={"test": True},
+                stage="responses-请求体测试",
+                input_count=1,
+            )
+
+        self.assertEqual(server.requests[0]["path"], "/v1/responses")
+        payload = server.requests[0]["payload"]
+        self.assertNotIn("max_tokens", payload)
+        self.assertNotIn("messages", payload)
+        self.assertEqual(payload["reasoning"], {"effort": "medium"})
+        self.assertEqual(payload["text"], {"format": {"type": "json_object"}})
+
+    def test_finish_reason_stop_is_parsed_normally(self) -> None:
+        responses = [
+            {"content": {"items": []}, "__finish_reason__": "stop"},
+        ]
+        with FakeChatCompletionsServer(responses) as server:
+            client = OpenAICompatibleChatClient(chat_settings(server))
+            result = client.complete_json(
+                system_prompt="test",
+                user_payload={"test": True},
+                stage="chat-stop测试",
+                input_count=1,
+            )
+
+        self.assertEqual(result, {"items": []})
+        self.assertEqual(len(client.usage_records), 1)
+
+    def test_finish_reason_length_raises_truncation_error(self) -> None:
+        secret = "never-expose-this-chat-key"
+        responses = [
+            {
+                "content": {"items": [1, 2]},
+                "__finish_reason__": "length",
+                "__usage__": {"prompt_tokens": 5560, "completion_tokens": 5567},
+            }
+        ]
+        with FakeChatCompletionsServer(responses) as server:
+            client = OpenAICompatibleChatClient(chat_settings(server, api_key=secret))
+            with (
+                self.assertLogs("uvicorn.error", level="WARNING") as logs,
+                self.assertRaisesRegex(
+                    AIOutputValidationError, "长度上限"
+                ) as captured,
+            ):
+                client.complete_json(
+                    system_prompt="private-system-prompt",
+                    user_payload={"patient": "private-question"},
+                    stage="景区语义第一遍-标准化",
+                    input_count=60,
+                )
+
+        log_text = "\n".join(logs.output)
+        diagnostic = "\n".join([str(captured.exception), log_text])
+        self.assertIn("finish_reason=length", log_text)
+        self.assertIn("max_tokens=8192", log_text)
+        self.assertIn("completion_tokens=5567", log_text)
+        self.assertIn("stage=景区语义第一遍-标准化", log_text)
+        self.assertIn("input_count=60", log_text)
+        self.assertIn("model=deepseek-v4-pro", log_text)
+        self.assertNotIn(secret, diagnostic)
+        self.assertNotIn("private-system-prompt", diagnostic)
+        self.assertNotIn("private-question", diagnostic)
+        self.assertEqual(len(server.requests), 1)
+
+    def test_429_uses_retry_after_and_then_succeeds(self) -> None:
+        responses = [
+            {
+                "__http_status__": 429,
+                "message": "TPM limit exceeded",
+                "__retry_after__": 3,
+            },
+            {"content": {"ok": True}, "__finish_reason__": "stop"},
+        ]
+        with (
+            FakeChatCompletionsServer(responses) as server,
+            patch("app.services.unknown_issue_ai_provider.time.sleep") as sleep,
+        ):
+            client = OpenAICompatibleChatClient(chat_settings(server))
+            result = client.complete_json(
+                system_prompt="test",
+                user_payload={"test": True},
+                stage="chat-429测试",
+                input_count=1,
+            )
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(len(server.requests), 2)
+        sleep.assert_called_once_with(3.0)
+
+    def test_429_without_retry_after_uses_existing_backoff(self) -> None:
+        responses = [
+            {"__http_status__": 429, "message": "TPM limit exceeded"},
+            {"content": {"ok": True}, "__finish_reason__": "stop"},
+        ]
+        with (
+            FakeChatCompletionsServer(responses) as server,
+            patch("app.services.unknown_issue_ai_provider.time.sleep") as sleep,
+        ):
+            client = OpenAICompatibleChatClient(chat_settings(server))
+            result = client.complete_json(
+                system_prompt="test",
+                user_payload={"test": True},
+                stage="chat-429退避测试",
+                input_count=1,
+            )
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(len(server.requests), 2)
+        sleep.assert_called_once_with(2.0)
+
+    def test_repeated_429_reports_rate_limit_message_without_secrets(self) -> None:
+        secret = "never-expose-this-429-key"
+        responses = [
+            {"__http_status__": 429, "message": f"TPM limit exceeded for {secret}"}
+            for _ in range(3)
+        ]
+        with (
+            FakeChatCompletionsServer(responses) as server,
+            patch("app.services.unknown_issue_ai_provider.time.sleep") as sleep,
+        ):
+            client = OpenAICompatibleChatClient(chat_settings(server, api_key=secret))
+            with self.assertRaisesRegex(AIProcessingError, "速率限制") as captured:
+                client.complete_json(
+                    system_prompt="test",
+                    user_payload={"test": True},
+                    stage="chat-429耗尽测试",
+                    input_count=1,
+                )
+
+        self.assertEqual(len(server.requests), 3)
+        self.assertEqual(
+            [item.args[0] for item in sleep.call_args_list],
+            [2.0, 5.0],
+        )
+        self.assertNotIn(secret, str(captured.exception))
+        self.assertIn("HTTP 429", str(captured.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
