@@ -3,11 +3,13 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Annotated, Any, Mapping, Sequence
 from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -20,6 +22,10 @@ from app.services.excel_compat import (
 from app.services.kongtong_monthly_data_cleaner import (
     KongtongMonthlyDataValidationError,
     clean_kongtong_monthly_data,
+)
+from app.services.kongtong_monthly_data_cleaning_export import (
+    cleaning_export_filename,
+    export_kongtong_monthly_cleaning_excel,
 )
 from app.services.monthly_report_cycle_data_cleaning import (
     clean_and_save_kongtong_monthly_data_draft,
@@ -44,6 +50,9 @@ logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _TEMP_DIRECTORY = tempfile.TemporaryDirectory(prefix="ai-report-kongtong-cleaning-")
 _TEMP_ROOT = Path(_TEMP_DIRECTORY.name)
+_EXPORT_ROOT = _TEMP_ROOT / "cleaning-exports"
+CLEANING_EXPORT_TTL_SECONDS = 24 * 60 * 60
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 monthly_data_cleaning_store = MonthlyReportCycleStore()
 
 
@@ -417,6 +426,70 @@ async def get_monthly_data_cleaning(
             "数据清洗结果无法读取，请稍后重试。",
             status.HTTP_500_INTERNAL_SERVER_ERROR,
         ) from None
+
+
+@router.get("/export/{customer_id}/{report_type}/{period_key}")
+async def export_monthly_data_cleaning(
+    customer_id: str, report_type: str, period_key: str
+) -> FileResponse:
+    """Export the stored cleaning result as a complete, round-trippable workbook.
+
+    The export reuses the persisted artifact and never re-runs the cleaning
+    rules; ``require_confirmed=False`` so an operator can inspect a draft before
+    confirming it.
+    """
+
+    try:
+        canonical_id, normalized_period = _validate_context(
+            customer_id, report_type, period_key
+        )
+        record = monthly_data_cleaning_store.load_data_cleaning(
+            canonical_id, normalized_period, require_confirmed=False
+        )
+        _cleanup_cleaning_exports()
+        job_directory = _EXPORT_ROOT / uuid4().hex
+        job_directory.mkdir(parents=True, exist_ok=False)
+        filename = cleaning_export_filename(record.data)
+        output_path = await run_in_threadpool(
+            export_kongtong_monthly_cleaning_excel,
+            record.data,
+            job_directory / filename,
+            metadata=record.metadata,
+        )
+        return FileResponse(
+            output_path, media_type=XLSX_MEDIA_TYPE, filename=filename
+        )
+    except ReportCycleNotFoundError:
+        raise _request_error(
+            "DATA_CLEANING_NOT_FOUND",
+            "未找到该客户及月份的数据清洗结果，无法导出。",
+            status.HTTP_404_NOT_FOUND,
+        ) from None
+    except HTTPException:
+        raise
+    except ReportCycleIntegrityError as exc:
+        raise _request_error(
+            "DATA_CLEANING_ARTIFACT_INVALID", str(exc), status.HTTP_409_CONFLICT
+        ) from None
+    except ReportCycleStoreError:
+        logger.exception("崆峒月报数据清洗导出失败")
+        raise _request_error(
+            "DATA_CLEANING_EXPORT_FAILED",
+            "清洗结果导出失败，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+
+
+def _cleanup_cleaning_exports() -> None:
+    if not _EXPORT_ROOT.is_dir():
+        return
+    cutoff = time.time() - CLEANING_EXPORT_TTL_SECONDS
+    for entry in _EXPORT_ROOT.iterdir():
+        try:
+            if entry.is_dir() and entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
 
 
 @router.post("/confirm")

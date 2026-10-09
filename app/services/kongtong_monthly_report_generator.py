@@ -34,6 +34,8 @@ from app.services.report_cycle_store import (
 
 UNKNOWN_ISSUE_FINAL_DATA_FILENAME = "unknown-issue-final.json"
 UNKNOWN_ISSUE_FINAL_METADATA_FILENAME = "unknown-issue-final-metadata.json"
+UNKNOWN_ISSUE_FINAL_EXCEL_DATA_FILENAME = "unknown-issue-final-excel.json"
+UNKNOWN_ISSUE_FINAL_EXCEL_METADATA_FILENAME = "unknown-issue-final-excel-metadata.json"
 UNKNOWN_ISSUE_FINAL_METADATA_VERSION = "1.0.0"
 REPORT_FILE_PREFIX = "崆峒胜境数据月报"
 
@@ -95,32 +97,40 @@ def _read_json(path: Path, *, source: str) -> dict[str, Any]:
     return value
 
 
-def load_confirmed_unknown_issue_final(
-    store: MonthlyReportCycleStore, customer_id: str, period_key: str
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Read the future monthly final unknown-issue artifact using a strict read-only contract."""
+def _read_unknown_issue_final_candidate(
+    directory: Path,
+    *,
+    data_filename: str,
+    metadata_filename: str,
+    module: str,
+    customer_id: str,
+    period_key: str,
+    data_source: str,
+    metadata_source: str,
+) -> dict[str, Any] | None:
+    """Strict read-only reader for one final-result source.
 
-    directory = store.cycle_directory(customer_id, period_key)
-    data_path = directory / UNKNOWN_ISSUE_FINAL_DATA_FILENAME
-    metadata_path = directory / UNKNOWN_ISSUE_FINAL_METADATA_FILENAME
-    data = _read_json(data_path, source="未知问题最终结果")
-    metadata = _read_json(metadata_path, source="未知问题最终结果metadata")
+    Returns ``None`` when the source has never been written (both files absent).
+    A partially written or structurally inconsistent artifact raises instead of
+    silently falling back to the other source.
+    """
+
+    data_path = directory / data_filename
+    metadata_path = directory / metadata_filename
+    if not data_path.is_file() and not metadata_path.is_file():
+        return None
+    data = _read_json(data_path, source=data_source)
+    metadata = _read_json(metadata_path, source=metadata_source)
     if (
         metadata.get("schemaVersion") != UNKNOWN_ISSUE_FINAL_METADATA_VERSION
         or metadata.get("customerId") != customer_id
         or metadata.get("reportType") != "monthly"
         or metadata.get("periodKey") != period_key
-        or metadata.get("module") != "unknownIssueFinal"
+        or metadata.get("module") != module
     ):
         raise KongtongMonthlyReportGenerationError(
             "未知问题最终结果metadata身份不一致。",
             code="DEPENDENCY_CORRUPTED",
-            source="unknown_issue",
-        )
-    if metadata.get("status") != "confirmed" or not metadata.get("confirmedAt"):
-        raise KongtongMonthlyReportGenerationError(
-            "未知问题最终结果尚未确认。",
-            code="DEPENDENCY_NOT_CONFIRMED",
             source="unknown_issue",
         )
     if (
@@ -128,7 +138,6 @@ def load_confirmed_unknown_issue_final(
         or data.get("customer_id") != customer_id
         or data.get("report_type") != "monthly"
         or data.get("period_key") != period_key
-        or data.get("status") != "confirmed"
     ):
         raise KongtongMonthlyReportGenerationError(
             "未知问题最终结果与目标月报不一致。",
@@ -143,14 +152,91 @@ def load_confirmed_unknown_issue_final(
             code="DEPENDENCY_CORRUPTED",
             source="unknown_issue",
         )
-    return data, {
-        "status": "confirmed",
-        "schema_version": data.get("schema_version"),
-        "metadata_schema_version": metadata.get("schemaVersion"),
+    status = metadata.get("status")
+    if status not in {"draft", "confirmed"} or data.get("status") != status:
+        raise KongtongMonthlyReportGenerationError(
+            "未知问题最终结果状态不一致。",
+            code="DEPENDENCY_CORRUPTED",
+            source="unknown_issue",
+        )
+    return {
+        "data": data,
+        "status": status,
         "confirmed_at": metadata.get("confirmedAt"),
         "data_sha256": actual_sha256,
         "data_file": data_path.name,
         "metadata_file": metadata_path.name,
+    }
+
+
+def load_confirmed_unknown_issue_final(
+    store: MonthlyReportCycleStore, customer_id: str, period_key: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read the confirmed monthly final unknown-issue artifact.
+
+    Two mutually exclusive channels are supported and neither overwrites the
+    other: the AI (Stage B) artifact and an Excel-imported artifact.  When both
+    exist as confirmed, the most recently confirmed one wins; a draft never
+    satisfies the monthly report.
+    """
+
+    directory = store.cycle_directory(customer_id, period_key)
+    candidates: list[tuple[str, dict[str, Any]]] = []
+    for source, data_filename, metadata_filename, module, label in (
+        (
+            "ai_analysis",
+            UNKNOWN_ISSUE_FINAL_DATA_FILENAME,
+            UNKNOWN_ISSUE_FINAL_METADATA_FILENAME,
+            "unknownIssueFinal",
+            "",
+        ),
+        (
+            "excel_import",
+            UNKNOWN_ISSUE_FINAL_EXCEL_DATA_FILENAME,
+            UNKNOWN_ISSUE_FINAL_EXCEL_METADATA_FILENAME,
+            "unknownIssueFinalExcel",
+            "（Excel导入）",
+        ),
+    ):
+        record = _read_unknown_issue_final_candidate(
+            directory,
+            data_filename=data_filename,
+            metadata_filename=metadata_filename,
+            module=module,
+            customer_id=customer_id,
+            period_key=period_key,
+            data_source=f"未知问题最终结果{label}",
+            metadata_source=f"未知问题最终结果{label}metadata",
+        )
+        if record is not None:
+            candidates.append((source, record))
+    if not candidates:
+        raise KongtongMonthlyReportGenerationError(
+            "未知问题最终结果不存在。", code="DEPENDENCY_NOT_FOUND", source="unknown_issue"
+        )
+    confirmed = [
+        (source, record)
+        for source, record in candidates
+        if record["status"] == "confirmed" and record["confirmed_at"]
+    ]
+    if not confirmed:
+        raise KongtongMonthlyReportGenerationError(
+            "未知问题最终结果尚未确认。",
+            code="DEPENDENCY_NOT_CONFIRMED",
+            source="unknown_issue",
+        )
+    source, record = max(confirmed, key=lambda item: str(item[1]["confirmed_at"]))
+    data = record["data"]
+    return data, {
+        "status": "confirmed",
+        "schema_version": data.get("schema_version"),
+        "metadata_schema_version": UNKNOWN_ISSUE_FINAL_METADATA_VERSION,
+        "confirmed_at": record["confirmed_at"],
+        "data_sha256": record["data_sha256"],
+        "data_file": record["data_file"],
+        "metadata_file": record["metadata_file"],
+        # Provenance of the confirmed channel: ai_analysis or excel_import.
+        "source": source,
     }
 
 

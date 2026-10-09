@@ -2,6 +2,7 @@ import {
   CUSTOMER_CONFIGS,
   REPORT_TYPE_LABELS,
   WORKBENCH_MODULES,
+  canonicalCustomerId,
   customerById,
   featuresFor,
   supportedReportTypes,
@@ -101,6 +102,8 @@ const kongtongUnknownState = {
   knowledge: null,
   isAnalyzing: false,
   isConfirming: false,
+  isImporting: false,
+  finalFile: null,
   contextKey: null,
 };
 
@@ -127,11 +130,57 @@ const monthlyReportState = {
   periodKey: "",
   requestSequence: 0,
   modules: {
-    dataCleaning: { status: "missing", updatedAt: null },
-    hotIntent: { status: "missing", updatedAt: null },
-    unknownIssue: { status: "missing", updatedAt: null },
+    dataCleaning: { status: "missing", updatedAt: null, detail: "" },
+    hotIntent: { status: "missing", updatedAt: null, detail: "" },
+    unknownIssue: { status: "missing", updatedAt: null, detail: "" },
   },
+  template: null,
+  generation: null,
+  isGenerating: false,
+  isUploadingMaster: false,
+  masterFile: null,
+  unknownFinalFile: null,
 };
+
+const WORKSPACE_STORAGE_KEY = "ai-report-workbench:workspace-selection";
+const MONTHLY_PERIOD_STORAGE_KEY = "ai-report-workbench:monthly-period";
+
+function readStorage(key, fallback = null) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch (_) {
+    // Storage may be unavailable (private mode); selection simply is not restored.
+  }
+}
+
+function rememberWorkspaceSelection() {
+  writeStorage(WORKSPACE_STORAGE_KEY, {
+    customerId: workspaceState.customerId,
+    reportType: workspaceState.reportType,
+  });
+}
+
+function rememberedMonthlyPeriod(customerId) {
+  const stored = readStorage(MONTHLY_PERIOD_STORAGE_KEY, {}) || {};
+  const value = stored[customerId];
+  return typeof value === "string" && /^\d{4}-\d{2}$/.test(value) ? value : "";
+}
+
+function rememberMonthlyPeriod(customerId, periodKey) {
+  if (!customerId || !periodKey) return;
+  const stored = readStorage(MONTHLY_PERIOD_STORAGE_KEY, {}) || {};
+  stored[customerId] = periodKey;
+  writeStorage(MONTHLY_PERIOD_STORAGE_KEY, stored);
+}
 
 const cleaningState = {
   callDetail: null,
@@ -220,6 +269,17 @@ const kongtongUnknownStageBRun = document.querySelector("#kongtong-unknown-stage
 const kongtongUnknownFinalConfirm = document.querySelector("#kongtong-unknown-final-confirm");
 const kongtongUnknownStageADownload = document.querySelector("#kongtong-unknown-stage-a-download");
 const kongtongUnknownFinalDownload = document.querySelector("#kongtong-unknown-final-download");
+const kongtongUnknownFinalFile = document.querySelector("#kongtong-unknown-final-file");
+const kongtongUnknownFinalFileName = document.querySelector("#kongtong-unknown-final-file-name");
+const kongtongUnknownFinalImportButton = document.querySelector("#kongtong-unknown-final-import-button");
+const kongtongUnknownFinalTemplateDownload = document.querySelector("#kongtong-unknown-final-template-download");
+const kongtongUnknownImportNote = document.querySelector("#kongtong-unknown-import-note");
+const kongtongCleanExportButton = document.querySelector("#kongtong-clean-export-button");
+const monthlyReportPreviewButton = document.querySelector("#monthly-report-preview-button");
+const monthlyReportDownloadButton = document.querySelector("#monthly-report-download-button");
+const monthlyReportMasterFile = document.querySelector("#monthly-report-master-file");
+const monthlyReportMasterName = document.querySelector("#monthly-report-master-name");
+const monthlyReportMasterUpload = document.querySelector("#monthly-report-master-upload");
 const historyDataFile = document.querySelector("#history-data-file");
 const historyInitializeButton = document.querySelector("#history-initialize-button");
 const historyInitializationError = document.querySelector("#history-initialization-error");
@@ -262,8 +322,7 @@ function navigate(viewName) {
   if (isWeeklyReport) {
     configureReportGenerationMode();
     if (isKongtongMonthlyReportMode()) {
-      if (monthlyReportState.periodKey) loadMonthlyReportDependencies();
-      else renderMonthlyReportReadiness();
+      ensureMonthlyReportPeriod();
     } else loadReportCycles();
   }
 
@@ -413,6 +472,14 @@ function applyWorkspaceConfiguration({ keepCurrentView = true } = {}) {
   });
   configureReportGenerationMode();
   document.querySelector("#home-context-summary").textContent = `${customer.name} · ${REPORT_TYPE_LABELS[workspaceState.reportType] || ""}`;
+  rememberWorkspaceSelection();
+  // A customer/report-type switch must never leave another context's monthly
+  // state on screen.
+  const contextKey = `${workspaceState.customerId}:${workspaceState.reportType}`;
+  if (monthlyReportState.contextKey !== contextKey) {
+    monthlyReportState.contextKey = contextKey;
+    resetMonthlyReportState();
+  }
   if ((window.location.hash.slice(1) || "home") === "hot-intent") configureHotIntentMode();
   if ((window.location.hash.slice(1) || "home") === "data-cleaning") configureDataCleaningMode();
   if (renderedView === "unknown-question") {
@@ -429,8 +496,14 @@ function initializeWorkspaceConfiguration() {
   CUSTOMER_CONFIGS.forEach((customer) => {
     homeCustomerSelect.appendChild(new Option(customer.name, customer.id));
   });
+  // Restore the last customer/report type so a refresh never silently falls back
+  // to the first configured customer.
+  const stored = readStorage(WORKSPACE_STORAGE_KEY, null);
+  if (stored && customerById(stored.customerId)) {
+    workspaceState.customerId = canonicalCustomerId(stored.customerId);
+  }
   homeCustomerSelect.value = workspaceState.customerId;
-  populateReportTypes(customerById(workspaceState.customerId));
+  populateReportTypes(customerById(workspaceState.customerId), stored?.reportType || null);
   applyWorkspaceConfiguration({ keepCurrentView: false });
 }
 
@@ -1466,7 +1539,7 @@ function updateKongtongUnknownReadiness() {
   document.querySelector("#kongtong-unknown-readiness-title").textContent =
     allReady ? "可以开始Stage A分析" : stageAConfirmed ? "Stage A 已确认" : stageARunning ? "Stage A 待确认" : "等待准备";
   document.querySelector("#kongtong-unknown-readiness-copy").textContent = stageAConfirmed
-    ? "如需生成最终结果，请运行Stage B。"
+    ? "如需生成最终结果，请运行Stage B，或直接上传最终结果Excel。"
     : stageARunning ? "Stage A结果待确认；正式分析不会覆盖待确认结果。"
       : allReady ? "报告月份与两份文件均已准备"
         : "请选择报告月份并补充两份分析文件";
@@ -1511,27 +1584,36 @@ function updateKongtongUnknownStatusCard() {
     : kongtongUnknownState.stageAStatus === "draft" ? "Stage A：待确认" : "Stage A：未开始";
   const finalLabel = kongtongUnknownState.finalStatus === "confirmed" ? "知识库未覆盖问题：已确认"
     : kongtongUnknownState.finalStatus === "draft" ? "知识库未覆盖问题：待确认" : "知识库未覆盖问题：未开始";
+  const sourceLabel = kongtongUnknownState.final?.source === "excel_import"
+    ? "（Excel导入）"
+    : kongtongUnknownState.final ? "（AI分析）" : "";
   card.dataset.status = kongtongUnknownState.finalStatus === "confirmed" ? "confirmed"
     : kongtongUnknownState.stageAStatus === "draft" || kongtongUnknownState.finalStatus === "draft" ? "draft" : "ready";
   title.textContent = kongtongUnknownState.finalStatus === "confirmed"
     ? "该月份未知问题分析已完成"
     : kongtongUnknownState.stageAStatus === "draft" ? "Stage A 待确认"
       : "该月份状态已读取";
-  copy.textContent = `${stageALabel}｜${finalLabel}`;
+  copy.textContent = `${stageALabel}｜${finalLabel}${sourceLabel}`;
 }
 
 async function loadKongtongUnknownStatus() {
   const periodKey = kongtongUnknownState.periodKey;
   if (!periodKey) return;
+  const customerIdSnapshot = workspaceState.customerId;
   try {
     const response = await fetch(
       `/api/v1/monthly-unknown-issue/${encodeURIComponent(workspaceState.customerId)}/${encodeURIComponent(periodKey)}`,
     );
     if (!response.ok) throw new Error(await kongtongUnknownResponseMessage(response));
     const payload = await response.json();
+    // A late response for another customer/month must not overwrite this page.
+    if (customerIdSnapshot !== workspaceState.customerId
+      || periodKey !== kongtongUnknownState.periodKey) return;
     applyKongtongUnknownStatus(payload);
     hideKongtongUnknownError();
   } catch (error) {
+    if (customerIdSnapshot !== workspaceState.customerId
+      || periodKey !== kongtongUnknownState.periodKey) return;
     const message = /fetch/i.test(error.message)
       ? "无法读取该月份未知问题状态，请确认服务正在运行。"
       : error.message;
@@ -1705,13 +1787,14 @@ function renderKongtongFinal(payload) {
     body.appendChild(tr);
   }
   const confirmed = payload.final_status === "confirmed";
+  const sourceLabel = payload.source === "excel_import" ? "Excel导入" : "AI分析";
   const banner = document.querySelector("#kongtong-unknown-final-banner");
   banner.dataset.status = confirmed ? "confirmed" : "draft";
   document.querySelector("#kongtong-unknown-final-banner-title").textContent =
-    confirmed ? "知识库未覆盖问题：已确认" : "最终结果待确认";
+    confirmed ? `知识库未覆盖问题：已确认（${sourceLabel}）` : `最终结果待确认（${sourceLabel}）`;
   document.querySelector("#kongtong-unknown-final-banner-copy").textContent = confirmed
     ? `该结果已可供月报生成读取。确认时间：${formatCleaningTimestamp(payload.confirmed_at)}。`
-    : "确认后，该结果可供月报生成读取。";
+    : `来源：${sourceLabel}。确认后，该结果可供月报生成读取。`;
   kongtongUnknownFinalConfirm.hidden = confirmed;
   kongtongUnknownFinalDownload.disabled = !payload.download_url;
 }
@@ -3173,9 +3256,18 @@ function previousMonthKey(periodKey) {
 function monthlyReportStatusLabel(name, status) {
   if (status === "confirmed") return "✓ 已确认";
   if (status === "draft") return "● 待确认";
-  if (status === "error") return "! 不可用/异常";
+  if (status === "error") return "! 读取异常";
   if (status === "loading") return "正在读取状态";
   return name === "unknownIssue" ? "○ 未完成" : "○ 未开始";
+}
+
+function monthlyReportStatusDetail(name, moduleState) {
+  if (moduleState.detail) return moduleState.detail;
+  if (moduleState.status === "missing") {
+    return name === "unknownIssue" ? "未知问题分析尚未完成" : "该月份尚未完成";
+  }
+  if (moduleState.status === "error") return "读取失败，请重新选择月份或检查服务";
+  return formatMonthlyReportTimestamp(moduleState.updatedAt);
 }
 
 function formatMonthlyReportTimestamp(value) {
@@ -3195,30 +3287,94 @@ function renderMonthlyReportReadiness() {
     const item = document.querySelector(`[data-monthly-report-module="${name}"]`);
     item.dataset.status = moduleState.status;
     item.querySelector(".status-label").textContent = monthlyReportStatusLabel(name, moduleState.status);
-    item.querySelector(".status-time").textContent = name === "unknownIssue" && moduleState.status === "missing"
-      ? "未知问题分析尚未完成"
-      : formatMonthlyReportTimestamp(moduleState.updatedAt);
+    item.querySelector(".status-time").textContent = monthlyReportStatusDetail(name, moduleState);
     item.querySelector("button").hidden = moduleState.status === "confirmed";
     if (moduleState.status !== "confirmed") allConfirmed = false;
   });
+  renderMonthlyReportTemplate();
   const message = document.querySelector("#monthly-report-ready-message");
   message.dataset.status = allConfirmed ? "ready" : (hasPeriod ? "blocked" : "empty");
   message.textContent = allConfirmed
     ? "月报数据已准备完成，可以进入生成阶段。"
-    : hasPeriod ? "请先完成并确认全部月报数据模块。" : "请选择报告月份。";
+    : hasPeriod ? monthlyReportBlockingHint() : "请选择报告月份。";
   document.querySelector("#monthly-report-generate-hint").textContent = allConfirmed
     ? "全部月报数据模块均已确认。"
+    : monthlyReportBlockingHint();
+  const readyToGenerate = allConfirmed && Boolean(monthlyReportState.template?.validated);
+  monthlyReportGenerateButton.disabled = !readyToGenerate || monthlyReportState.isGenerating;
+  monthlyReportGenerateButton.querySelector("span").textContent = monthlyReportState.isGenerating
+    ? "正在生成月报…"
+    : readyToGenerate
+      ? (monthlyReportState.generation ? "重新生成月报" : "生成月报")
+      : "等待数据准备完成";
+  const generated = Boolean(monthlyReportState.generation);
+  monthlyReportPreviewButton.hidden = !generated;
+  monthlyReportDownloadButton.hidden = !generated;
+  renderMonthlyReportSteps(readyToGenerate, generated);
+}
+
+function monthlyReportBlockingHint() {
+  const missing = MONTHLY_REPORT_MODULES
+    .filter(([name]) => monthlyReportState.modules[name].status !== "confirmed")
+    .map(([name, label]) => {
+      const moduleState = monthlyReportState.modules[name];
+      return `${label}（${monthlyReportStatusLabel(name, moduleState.status)}）`;
+    });
+  if (monthlyReportState.template && !monthlyReportState.template.validated) {
+    missing.push("上月报告母版");
+  }
+  return missing.length
+    ? `请先完成：${missing.join("、")}。`
     : "请先完成并确认全部月报数据模块。";
-  monthlyReportGenerateButton.disabled = !allConfirmed;
-  monthlyReportGenerateButton.querySelector("span").textContent = allConfirmed ? "生成月报" : "等待数据准备完成";
+}
+
+function renderMonthlyReportSteps(readyToGenerate, generated) {
+  const steps = document.querySelectorAll(".monthly-report-flow [data-step-status]");
+  const statuses = generated
+    ? ["active", "active", "active", "active", "active"]
+    : readyToGenerate
+      ? ["active", "active", "active", "pending", "pending"]
+      : ["active", "active", "pending", "pending", "pending"];
+  steps.forEach((step, index) => {
+    if (statuses[index]) step.dataset.stepStatus = statuses[index];
+  });
+}
+
+function renderMonthlyReportTemplate() {
+  const state = document.querySelector("#monthly-report-template-state");
+  const copy = document.querySelector("#monthly-report-template-copy");
+  const template = monthlyReportState.template;
+  if (!monthlyReportState.periodKey || !template) {
+    state.textContent = "未读取";
+    copy.textContent = "选择报告月份后自动检查该客户的上月最终HTML母版。";
+    return;
+  }
+  if (template.validated) {
+    state.textContent = "已就绪";
+    copy.textContent = `已读取 ${template.expected_file_name}（${template.template_period_label}），生成时仅替换本月数据。`;
+    return;
+  }
+  if (template.exists) {
+    state.textContent = "结构校验失败";
+    copy.textContent = template.validation_error || "母版文件结构不完整，请重新上传上月最终HTML。";
+    return;
+  }
+  state.textContent = "未找到";
+  copy.textContent = `未找到 ${template.expected_file_name}，请上传 ${template.template_period_label} 的最终月报HTML作为母版。`;
 }
 
 async function readMonthlyDataCleaningStatus(periodKey) {
   const response = await fetch(`/api/v1/monthly-data-cleaning/${encodeURIComponent(workspaceState.customerId)}/monthly/${encodeURIComponent(periodKey)}`);
-  if (response.status === 404) return { status: "missing", updatedAt: null };
+  if (response.status === 404) {
+    return { status: "missing", updatedAt: null, detail: "该月份尚未完成数据清洗" };
+  }
   if (!response.ok) throw new Error(await responseMessage(response));
   const payload = await response.json();
-  return { status: payload.status || "missing", updatedAt: payload.updated_at || payload.confirmed_at || null };
+  return {
+    status: payload.status || "missing",
+    updatedAt: payload.updated_at || payload.confirmed_at || null,
+    detail: "",
+  };
 }
 
 async function readMonthlyHotIntentStatus(periodKey) {
@@ -3228,38 +3384,334 @@ async function readMonthlyHotIntentStatus(periodKey) {
   return {
     status: payload.cycle_binding?.status || payload.status || "missing",
     updatedAt: payload.cycle_binding?.confirmed_at || payload.confirmed_at || null,
+    detail: "",
   };
+}
+
+async function readMonthlyUnknownIssueStatus(periodKey) {
+  const response = await fetch(`/api/v1/monthly-unknown-issue/${encodeURIComponent(workspaceState.customerId)}/${encodeURIComponent(periodKey)}`);
+  if (!response.ok) throw new Error(await kongtongUnknownResponseMessage(response));
+  const payload = await response.json();
+  const finalStatus = payload.final_status || "missing";
+  const stageAStatus = payload.stage_a_status || "missing";
+  const sourceSuffix = payload.final_source === "excel_import" ? "（Excel导入）" : "";
+  let detail;
+  if (finalStatus === "confirmed") {
+    detail = payload.final_source === "excel_import"
+      ? "Excel导入结果已确认"
+      : "AI分析最终结果已确认";
+  } else if (finalStatus === "draft") {
+    detail = `最终结果待确认${sourceSuffix}`;
+  } else if (stageAStatus === "confirmed") {
+    detail = "Stage A 已确认，最终结果未完成";
+  } else if (stageAStatus === "draft") {
+    detail = "Stage A 待确认，最终结果未完成";
+  } else {
+    detail = "Stage A 与最终结果均未完成";
+  }
+  return {
+    status: finalStatus,
+    updatedAt: payload.final_confirmed_at || null,
+    detail,
+  };
+}
+
+async function readMonthlyReportTemplateStatus(periodKey) {
+  const response = await fetch(`/api/v1/monthly-report/template/${encodeURIComponent(workspaceState.customerId)}/${encodeURIComponent(periodKey)}`);
+  if (!response.ok) throw new Error(await responseMessage(response));
+  const payload = await response.json();
+  return payload.template || null;
+}
+
+function monthlyReportContextMatches(customerIdSnapshot, periodKey) {
+  return customerIdSnapshot === workspaceState.customerId
+    && periodKey === monthlyReportState.periodKey;
 }
 
 async function loadMonthlyReportDependencies() {
   const periodKey = monthlyReportState.periodKey;
   if (!periodKey || !isKongtongMonthlyReportMode()) return;
+  const customerIdSnapshot = workspaceState.customerId;
   const requestSequence = ++monthlyReportState.requestSequence;
-  monthlyReportState.modules.dataCleaning = { status: "loading", updatedAt: null };
-  monthlyReportState.modules.hotIntent = { status: "loading", updatedAt: null };
-  monthlyReportState.modules.unknownIssue = { status: "missing", updatedAt: null };
+  monthlyReportState.modules.dataCleaning = { status: "loading", updatedAt: null, detail: "" };
+  monthlyReportState.modules.hotIntent = { status: "loading", updatedAt: null, detail: "" };
+  monthlyReportState.modules.unknownIssue = { status: "loading", updatedAt: null, detail: "" };
   renderMonthlyReportReadiness();
   const results = await Promise.allSettled([
     readMonthlyDataCleaningStatus(periodKey),
     readMonthlyHotIntentStatus(periodKey),
+    readMonthlyUnknownIssueStatus(periodKey),
+    readMonthlyReportTemplateStatus(periodKey),
   ]);
-  if (requestSequence !== monthlyReportState.requestSequence || periodKey !== monthlyReportState.periodKey) return;
-  monthlyReportState.modules.dataCleaning = results[0].status === "fulfilled"
-    ? results[0].value : { status: "error", updatedAt: null };
-  monthlyReportState.modules.hotIntent = results[1].status === "fulfilled"
-    ? results[1].value : { status: "error", updatedAt: null };
+  // A late response for another customer/month must never overwrite this page.
+  if (requestSequence !== monthlyReportState.requestSequence
+    || !monthlyReportContextMatches(customerIdSnapshot, periodKey)) return;
+  const names = ["dataCleaning", "hotIntent", "unknownIssue"];
+  names.forEach((name, index) => {
+    monthlyReportState.modules[name] = results[index].status === "fulfilled"
+      ? results[index].value
+      : { status: "error", updatedAt: null, detail: "" };
+  });
+  monthlyReportState.template = results[3].status === "fulfilled" ? results[3].value : null;
+  monthlyReportState.generation = null;
   renderMonthlyReportReadiness();
 }
 
 function selectMonthlyReportPeriod(periodKey) {
   monthlyReportState.periodKey = periodKey;
   monthlyReportState.modules = {
-    dataCleaning: { status: "missing", updatedAt: null },
-    hotIntent: { status: "missing", updatedAt: null },
-    unknownIssue: { status: "missing", updatedAt: null },
+    dataCleaning: { status: "missing", updatedAt: null, detail: "" },
+    hotIntent: { status: "missing", updatedAt: null, detail: "" },
+    unknownIssue: { status: "missing", updatedAt: null, detail: "" },
   };
+  monthlyReportState.template = null;
+  monthlyReportState.generation = null;
+  rememberMonthlyPeriod(workspaceState.customerId, periodKey);
   renderMonthlyReportReadiness();
   if (periodKey) loadMonthlyReportDependencies();
+}
+
+async function loadAvailableMonthlyPeriods() {
+  const customerIdSnapshot = workspaceState.customerId;
+  let periods = [];
+  try {
+    const response = await fetch(`/api/v1/monthly-report/periods?customer_id=${encodeURIComponent(customerIdSnapshot)}`);
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    periods = payload.periods || [];
+  } catch (_) {
+    return "";
+  }
+  if (customerIdSnapshot !== workspaceState.customerId) return "";
+  const remembered = rememberedMonthlyPeriod(customerIdSnapshot);
+  if (remembered) return remembered;
+  return periods.length ? periods[0].period_key : "";
+}
+
+function resetMonthlyReportState() {
+  monthlyReportState.requestSequence += 1;
+  monthlyReportState.periodKey = "";
+  monthlyReportState.modules = {
+    dataCleaning: { status: "missing", updatedAt: null, detail: "" },
+    hotIntent: { status: "missing", updatedAt: null, detail: "" },
+    unknownIssue: { status: "missing", updatedAt: null, detail: "" },
+  };
+  monthlyReportState.template = null;
+  monthlyReportState.generation = null;
+  monthlyReportState.masterFile = null;
+  if (monthlyReportPeriodKey) monthlyReportPeriodKey.value = "";
+  if (monthlyReportMasterName) monthlyReportMasterName.textContent = "未选择文件";
+  renderMonthlyReportReadiness();
+}
+
+async function ensureMonthlyReportPeriod() {
+  if (monthlyReportState.periodKey) {
+    monthlyReportPeriodKey.value = monthlyReportState.periodKey;
+    loadMonthlyReportDependencies();
+    return;
+  }
+  const periodKey = await loadAvailableMonthlyPeriods();
+  if (!isKongtongMonthlyReportMode()) return;
+  if (periodKey) {
+    monthlyReportPeriodKey.value = periodKey;
+    selectMonthlyReportPeriod(periodKey);
+    return;
+  }
+  renderMonthlyReportReadiness();
+}
+
+function setMonthlyReportGenerationMessage(message, statusName = "empty") {
+  const element = document.querySelector("#monthly-report-generation-message");
+  element.hidden = !message;
+  element.dataset.status = statusName;
+  element.textContent = message || "";
+}
+
+async function generateMonthlyReport() {
+  if (!isKongtongMonthlyReportMode() || monthlyReportState.isGenerating) return;
+  const periodKey = monthlyReportState.periodKey;
+  if (!periodKey) {
+    showToast("请先选择报告月份。");
+    return;
+  }
+  const customerIdSnapshot = workspaceState.customerId;
+  monthlyReportState.isGenerating = true;
+  renderMonthlyReportReadiness();
+  setMonthlyReportGenerationMessage("正在生成月报：仅读取已确认的正式结果，不会重新运行前置分析。");
+  try {
+    const response = await fetch("/api/v1/monthly-report/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customer_id: customerIdSnapshot, period_key: periodKey }),
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    if (!monthlyReportContextMatches(customerIdSnapshot, periodKey)) return;
+    monthlyReportState.generation = payload;
+    setMonthlyReportGenerationMessage(
+      `已生成 ${payload.output_file_name}（母版：${payload.template_month}）；`
+      + `本期未覆盖问题 ${payload.summary?.unknown_issue_count ?? 0} 条，`
+      + `热门意图 ${payload.summary?.hot_intent_valid_count ?? 0} 项。`,
+      "ready",
+    );
+    showToast("月报已生成，可预览或下载HTML。");
+  } catch (error) {
+    if (monthlyReportContextMatches(customerIdSnapshot, periodKey)) {
+      setMonthlyReportGenerationMessage(error.message, "blocked");
+    }
+  } finally {
+    monthlyReportState.isGenerating = false;
+    renderMonthlyReportReadiness();
+  }
+}
+
+function monthlyReportFileUrl(kind) {
+  return `/api/v1/monthly-report/${kind}/${encodeURIComponent(workspaceState.customerId)}`
+    + `/${encodeURIComponent(monthlyReportState.periodKey)}`;
+}
+
+function previewMonthlyReport() {
+  if (!monthlyReportState.generation) return;
+  window.open(monthlyReportFileUrl("open"), "_blank", "noopener");
+}
+
+function downloadGeneratedMonthlyReport() {
+  if (!monthlyReportState.generation) return;
+  const link = document.createElement("a");
+  link.href = monthlyReportFileUrl("download");
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function setMonthlyReportMasterFile(file) {
+  monthlyReportState.masterFile = file || null;
+  monthlyReportMasterName.textContent = file ? file.name : "未选择文件";
+}
+
+async function uploadMonthlyReportMaster() {
+  if (!isKongtongMonthlyReportMode() || monthlyReportState.isUploadingMaster) return;
+  const periodKey = monthlyReportState.periodKey;
+  if (!periodKey) {
+    showToast("请先选择报告月份。");
+    return;
+  }
+  if (!monthlyReportState.masterFile) {
+    showToast("请先选择上月最终HTML母版文件。");
+    return;
+  }
+  const customerIdSnapshot = workspaceState.customerId;
+  monthlyReportState.isUploadingMaster = true;
+  monthlyReportMasterUpload.disabled = true;
+  const formData = new FormData();
+  formData.append("customer_id", customerIdSnapshot);
+  formData.append("period_key", periodKey);
+  formData.append("master_file", monthlyReportState.masterFile);
+  try {
+    const response = await fetch("/api/v1/monthly-report/template", {
+      method: "POST",
+      body: formData,
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    if (!monthlyReportContextMatches(customerIdSnapshot, periodKey)) return;
+    monthlyReportState.template = payload.template;
+    setMonthlyReportMasterFile(null);
+    if (monthlyReportMasterFile) monthlyReportMasterFile.value = "";
+    renderMonthlyReportReadiness();
+    showToast("上月母版已保存并通过结构校验。");
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    monthlyReportState.isUploadingMaster = false;
+    monthlyReportMasterUpload.disabled = false;
+  }
+}
+
+async function exportKongtongCleaningResult() {
+  const periodKey = kongtongCleaningState.periodKey;
+  if (!periodKey) {
+    showToast("请先选择报告月份。");
+    return;
+  }
+  const url = `/api/v1/monthly-data-cleaning/export/${encodeURIComponent(workspaceState.customerId)}`
+    + `/monthly/${encodeURIComponent(periodKey)}`;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(await monthlyCleaningResponseError(response));
+    const blob = await response.blob();
+    const disposition = response.headers.get("content-disposition") || "";
+    const match = /filename\*?=(?:UTF-8'')?"?([^;"]+)"?/i.exec(disposition);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = match ? decodeURIComponent(match[1]) : `崆峒胜境数据清洗结果_${periodKey}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(link.href);
+    showToast("已导出完整清洗结果Excel。");
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function setKongtongUnknownFinalFile(file) {
+  kongtongUnknownState.finalFile = file || null;
+  kongtongUnknownFinalFileName.textContent = file ? file.name : "未选择文件";
+}
+
+function setKongtongUnknownImportNote(message, statusName = "") {
+  kongtongUnknownImportNote.dataset.status = statusName;
+  kongtongUnknownImportNote.textContent = message
+    || "工作表需为「知识库未覆盖问题」，字段：序号、分类、游客自然问法、回复答案（回复答案须为空）。";
+}
+
+async function importKongtongFinalExcel() {
+  if (!isKongtongMonthlyUnknownIssueMode() || kongtongUnknownState.isImporting) return;
+  const periodKey = kongtongUnknownState.periodKey;
+  if (!periodKey) {
+    setKongtongUnknownImportNote("请先选择报告月份。", "error");
+    return;
+  }
+  if (!kongtongUnknownState.finalFile) {
+    setKongtongUnknownImportNote("请先选择最终结果Excel文件。", "error");
+    return;
+  }
+  const customerIdSnapshot = workspaceState.customerId;
+  kongtongUnknownState.isImporting = true;
+  kongtongUnknownFinalImportButton.disabled = true;
+  setKongtongUnknownImportNote("正在导入并校验Excel，此过程不调用AI…");
+  const formData = new FormData();
+  formData.append("customer_id", customerIdSnapshot);
+  formData.append("period_key", periodKey);
+  formData.append("final_result_file", kongtongUnknownState.finalFile);
+  try {
+    const response = await fetch("/api/v1/monthly-unknown-issue/final/excel/import", {
+      method: "POST",
+      body: formData,
+    });
+    if (!response.ok) throw new Error(await kongtongUnknownResponseMessage(response));
+    const payload = await response.json();
+    if (customerIdSnapshot !== workspaceState.customerId
+      || periodKey !== kongtongUnknownState.periodKey) return;
+    kongtongUnknownState.finalStatus = payload.final_status;
+    kongtongUnknownState.final = payload;
+    renderKongtongUnknownResults();
+    updateKongtongUnknownReadiness();
+    updateKongtongUnknownStatusCard();
+    setKongtongUnknownImportNote(
+      `已导入 ${payload.item_count} 条未覆盖问题（来源：Excel导入）。请核对下方预览后点击“确认最终结果”。`,
+      "ok",
+    );
+    hideKongtongUnknownError();
+    showToast("Excel导入完成，请核对预览并确认最终结果。");
+  } catch (error) {
+    setKongtongUnknownImportNote(error.message, "error");
+  } finally {
+    kongtongUnknownState.isImporting = false;
+    kongtongUnknownFinalImportButton.disabled = false;
+  }
 }
 
 function reportCycleOptionLabel(cycle) {
@@ -3905,7 +4357,17 @@ document.querySelectorAll("[data-monthly-report-go]").forEach((button) => {
 });
 monthlyReportPeriodKey.addEventListener("change", () => selectMonthlyReportPeriod(monthlyReportPeriodKey.value));
 monthlyReportGenerateButton.addEventListener("click", () => {
-  if (!monthlyReportGenerateButton.disabled) showToast("数据已就绪；月报生成将在后续开发中接入。");
+  if (!monthlyReportGenerateButton.disabled) generateMonthlyReport();
+});
+monthlyReportPreviewButton.addEventListener("click", previewMonthlyReport);
+monthlyReportDownloadButton.addEventListener("click", downloadGeneratedMonthlyReport);
+monthlyReportMasterFile.addEventListener("change", () => setMonthlyReportMasterFile(monthlyReportMasterFile.files[0]));
+monthlyReportMasterUpload.addEventListener("click", uploadMonthlyReportMaster);
+kongtongCleanExportButton.addEventListener("click", exportKongtongCleaningResult);
+kongtongUnknownFinalFile.addEventListener("change", () => setKongtongUnknownFinalFile(kongtongUnknownFinalFile.files[0]));
+kongtongUnknownFinalImportButton.addEventListener("click", importKongtongFinalExcel);
+kongtongUnknownFinalTemplateDownload.addEventListener("click", () => {
+  window.open("/api/v1/monthly-unknown-issue/final/excel/template", "_blank", "noopener");
 });
 document.querySelector("#home-brand").addEventListener("click", () => navigate("home"));
 document.querySelector("#breadcrumb-home").addEventListener("click", () => navigate("home"));

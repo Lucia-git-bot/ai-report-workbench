@@ -184,8 +184,28 @@ class KongtongUnknownIssueFrontendTests(unittest.TestCase):
     def test_monthly_report_still_requires_all_three_confirmed_modules(self) -> None:
         source = SCRIPT[SCRIPT.index("function renderMonthlyReportReadiness"):SCRIPT.index("async function readMonthlyDataCleaningStatus")]
         self.assertIn('if (moduleState.status !== "confirmed") allConfirmed = false', source)
-        self.assertIn("monthlyReportGenerateButton.disabled = !allConfirmed", source)
-        self.assertIn("请先完成并确认全部月报数据模块。", source)
+        self.assertIn("monthlyReportGenerateButton.disabled = !readyToGenerate", source)
+        self.assertIn("monthlyReportState.template?.validated", source)
+        self.assertIn("monthlyReportBlockingHint", source)
+
+    def test_excel_import_channel_is_wired_and_never_calls_ai(self) -> None:
+        self.assertIn('id="kongtong-unknown-final-file"', PAGE)
+        self.assertIn('id="kongtong-unknown-final-import-button"', PAGE)
+        self.assertIn('id="kongtong-unknown-final-template-download"', PAGE)
+        self.assertIn('fetch("/api/v1/monthly-unknown-issue/final/excel/import", {', SCRIPT)
+        self.assertIn("/api/v1/monthly-unknown-issue/final/excel/template", SCRIPT)
+        source = SCRIPT[SCRIPT.index("async function importKongtongFinalExcel"):SCRIPT.index("function reportCycleOptionLabel")]
+        self.assertNotIn("stage-b/run", source)
+        self.assertNotIn("stage-a/analyze", source)
+
+    def test_imported_final_result_is_labelled_by_source(self) -> None:
+        self.assertIn('payload.source === "excel_import" ? "Excel导入" : "AI分析"', SCRIPT)
+
+    def test_stage_b_rerun_is_blocked_while_a_run_is_in_flight(self) -> None:
+        source = SCRIPT[SCRIPT.index("async function runKongtongStageB"):SCRIPT.index("async function confirmKongtongFinal")]
+        self.assertIn("kongtongUnknownState.isConfirming = true", source)
+        self.assertIn("kongtongUnknownState.isConfirming = false", source)
+        self.assertIn('showKongtongUnknownError("该月份最终未覆盖问题已确认；禁止无提示覆盖。")', source)
 
     def test_error_banner_is_cleared_after_successful_stage_a(self) -> None:
         source = SCRIPT[SCRIPT.index("async function runKongtongStageAAnalysis"):SCRIPT.index("async function confirmKongtongStageA")]

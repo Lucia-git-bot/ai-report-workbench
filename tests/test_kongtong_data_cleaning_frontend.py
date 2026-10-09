@@ -144,6 +144,19 @@ class KongtongDataCleaningFrontendTests(unittest.TestCase):
         self.assertIn("if (isKongtongMonthlyCleaningMode()) return runKongtongDataCleaning()", self.script)
         self.assertIn("if (cleaningState.lastPayload) renderCleanReview(cleaningState.lastPayload)", self.script)
 
+    def test_cleaning_result_can_be_exported_as_a_full_workbook(self) -> None:
+        self.assertIn('id="kongtong-clean-export-button"', self.page)
+        self.assertIn("async function exportKongtongCleaningResult()", self.script)
+        self.assertIn("/api/v1/monthly-data-cleaning/export/", self.script)
+        source = self.script[
+            self.script.index("async function exportKongtongCleaningResult")
+            : self.script.index("function setKongtongUnknownFinalFile")
+        ]
+        # The export must never re-run cleaning or call an AI endpoint.
+        self.assertNotIn("/clean", source)
+        self.assertNotIn("litellm", source.lower())
+        self.assertIn("link.download", source)
+
 
 if __name__ == "__main__":
     unittest.main()

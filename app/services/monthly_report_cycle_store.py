@@ -37,6 +37,10 @@ UNKNOWN_ISSUE_STAGE_A_METADATA_FILENAME = "unknown-issue-stage-a-metadata.json"
 UNKNOWN_ISSUE_STAGE_A_INPUT_FILENAME = "unknown-issue-stage-a-input.json"
 UNKNOWN_ISSUE_FINAL_DATA_FILENAME = "unknown-issue-final.json"
 UNKNOWN_ISSUE_FINAL_METADATA_FILENAME = "unknown-issue-final-metadata.json"
+# Excel-imported final results are stored beside (never on top of) the AI
+# artifact so an import can never destroy Stage B lineage.
+UNKNOWN_ISSUE_FINAL_EXCEL_DATA_FILENAME = "unknown-issue-final-excel.json"
+UNKNOWN_ISSUE_FINAL_EXCEL_METADATA_FILENAME = "unknown-issue-final-excel-metadata.json"
 
 
 class MonthlyDataCleaningConfirmedOverwriteError(ReportCycleIntegrityError):
@@ -758,6 +762,148 @@ class MonthlyReportCycleStore:
             self._atomic_write(directory / UNKNOWN_ISSUE_FINAL_METADATA_FILENAME, _json_bytes(metadata))
         return ReportCycleArtifactRecord(data=data, metadata=metadata)
 
+    def save_unknown_issue_final_excel_draft(
+        self,
+        customer_id: str,
+        period_key: str,
+        data: Mapping[str, Any],
+        *,
+        source_files: Sequence[Mapping[str, Any]] = (),
+    ) -> ReportCycleArtifactRecord:
+        """Persist an imported final-result workbook as a draft artifact.
+
+        The payload must already be the report-facing projection produced by
+        ``parse_final_result_excel``; this method never fabricates Stage B
+        lineage.
+        """
+
+        from app.services.kongtong_unknown_issue_final_excel_import import (
+            validate_kongtong_unknown_issue_final_excel,
+        )
+
+        canonical_id = canonical_customer_id(customer_id)
+        normalized_period = normalize_period_key(period_key)
+        if canonical_id != "kongtong":
+            raise ReportCycleIntegrityError("未知问题final artifact当前仅支持崆峒胜境。")
+        payload = deepcopy(dict(data))
+        payload["status"] = "draft"
+        try:
+            validate_kongtong_unknown_issue_final_excel(payload)
+        except Exception as exc:
+            raise ReportCycleIntegrityError(f"未知问题Excel导入结果无效：{exc}") from exc
+        if payload.get("period_key") != normalized_period:
+            raise ReportCycleIntegrityError("未知问题Excel导入结果与目标月份不一致。")
+        directory = self.cycle_directory(canonical_id, normalized_period)
+        data_path = directory / UNKNOWN_ISSUE_FINAL_EXCEL_DATA_FILENAME
+        metadata_path = directory / UNKNOWN_ISSUE_FINAL_EXCEL_METADATA_FILENAME
+        with self._lock:
+            now = _utc_now()
+            created_at = now
+            if data_path.exists() != metadata_path.exists():
+                raise ReportCycleIntegrityError("未知问题Excel导入artifact文件不完整，禁止覆盖。")
+            if metadata_path.is_file():
+                existing = self.load_unknown_issue_final_excel(
+                    canonical_id, normalized_period, require_confirmed=False
+                )
+                if existing.status == "confirmed":
+                    raise MonthlyUnknownIssueFinalConfirmedOverwriteError(
+                        "该月份Excel导入的未知问题结果已经确认，禁止无提示覆盖。"
+                    )
+                created_at = str(existing.metadata.get("createdAt") or now)
+            data_bytes = _json_bytes(payload)
+            metadata = {
+                "schemaVersion": METADATA_SCHEMA_VERSION,
+                "customerId": canonical_id,
+                "displayName": payload["display_name"],
+                "reportType": "monthly",
+                "periodKey": normalized_period,
+                "module": "unknownIssueFinalExcel",
+                "source": "excel_import",
+                "status": "draft",
+                "createdAt": created_at,
+                "updatedAt": now,
+                "confirmedAt": None,
+                "itemCount": len(payload["items"]),
+                "sourceFiles": [dict(item) for item in (source_files or payload.get("source_files") or ())],
+                "dataSha256": _sha256(data_bytes),
+            }
+            self._atomic_write(data_path, data_bytes)
+            self._atomic_write(metadata_path, _json_bytes(metadata))
+        return ReportCycleArtifactRecord(data=payload, metadata=metadata)
+
+    def load_unknown_issue_final_excel(
+        self, customer_id: str, period_key: str, *, require_confirmed: bool = True
+    ) -> ReportCycleArtifactRecord:
+        from app.services.kongtong_unknown_issue_final_excel_import import (
+            validate_kongtong_unknown_issue_final_excel,
+        )
+
+        canonical_id = canonical_customer_id(customer_id)
+        normalized_period = normalize_period_key(period_key)
+        directory = self.cycle_directory(canonical_id, normalized_period)
+        data_path = directory / UNKNOWN_ISSUE_FINAL_EXCEL_DATA_FILENAME
+        metadata_path = directory / UNKNOWN_ISSUE_FINAL_EXCEL_METADATA_FILENAME
+        if not data_path.is_file() or not metadata_path.is_file():
+            raise ReportCycleNotFoundError(
+                f"未找到{canonical_id} {normalized_period}的Excel导入未知问题结果。"
+            )
+        try:
+            data_bytes = data_path.read_bytes()
+            data = json.loads(data_bytes.decode("utf-8"))
+            metadata = json.loads(metadata_path.read_text("utf-8"))
+            validate_kongtong_unknown_issue_final_excel(data)
+        except Exception as exc:
+            if isinstance(exc, (ReportCycleIntegrityError, ReportCycleNotFoundError)):
+                raise
+            raise ReportCycleIntegrityError(f"未知问题Excel导入artifact损坏或无效：{exc}") from exc
+        if (
+            metadata.get("schemaVersion") != METADATA_SCHEMA_VERSION
+            or metadata.get("customerId") != canonical_id
+            or metadata.get("reportType") != "monthly"
+            or metadata.get("periodKey") != normalized_period
+            or metadata.get("module") != "unknownIssueFinalExcel"
+            or metadata.get("source") != "excel_import"
+            or data.get("period_key") != normalized_period
+        ):
+            raise ReportCycleIntegrityError("未知问题Excel导入目录、数据与metadata身份不一致。")
+        status = metadata.get("status")
+        if status not in {"draft", "confirmed"} or data.get("status") != status:
+            raise ReportCycleIntegrityError("未知问题Excel导入状态不一致。")
+        if status == "confirmed" and not metadata.get("confirmedAt"):
+            raise ReportCycleIntegrityError("未知问题Excel导入确认时间缺失。")
+        if metadata.get("dataSha256") != _sha256(data_bytes):
+            raise ReportCycleIntegrityError("未知问题Excel导入SHA256校验失败。")
+        if require_confirmed and status != "confirmed":
+            raise ReportCycleNotConfirmedError("该月份Excel导入的未知问题结果仍为待确认状态。")
+        return ReportCycleArtifactRecord(data=data, metadata=metadata)
+
+    def confirm_unknown_issue_final_excel(
+        self, customer_id: str, period_key: str
+    ) -> ReportCycleArtifactRecord:
+        with self._lock:
+            record = self.load_unknown_issue_final_excel(
+                customer_id, period_key, require_confirmed=False
+            )
+            if record.status != "draft":
+                raise ReportCycleIntegrityError("该月份Excel导入的未知问题结果不是待确认状态。")
+            data = deepcopy(dict(record.data))
+            metadata = deepcopy(dict(record.metadata))
+            data["status"] = "confirmed"
+            data_bytes = _json_bytes(data)
+            now = _utc_now()
+            metadata.update(
+                status="confirmed",
+                updatedAt=now,
+                confirmedAt=now,
+                dataSha256=_sha256(data_bytes),
+            )
+            directory = self.cycle_directory(customer_id, period_key)
+            self._atomic_write(directory / UNKNOWN_ISSUE_FINAL_EXCEL_DATA_FILENAME, data_bytes)
+            self._atomic_write(
+                directory / UNKNOWN_ISSUE_FINAL_EXCEL_METADATA_FILENAME, _json_bytes(metadata)
+            )
+        return ReportCycleArtifactRecord(data=data, metadata=metadata)
+
 
 __all__ = [
     "DATA_CLEANING_DATA_FILENAME",
@@ -774,6 +920,8 @@ __all__ = [
     "UNKNOWN_ISSUE_STAGE_A_INPUT_FILENAME",
     "UNKNOWN_ISSUE_STAGE_A_METADATA_FILENAME",
     "UNKNOWN_ISSUE_FINAL_DATA_FILENAME",
+    "UNKNOWN_ISSUE_FINAL_EXCEL_DATA_FILENAME",
+    "UNKNOWN_ISSUE_FINAL_EXCEL_METADATA_FILENAME",
     "UNKNOWN_ISSUE_FINAL_METADATA_FILENAME",
     "monthly_date_range",
     "normalize_period_key",

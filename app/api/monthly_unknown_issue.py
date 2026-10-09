@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Annotated, Any, Mapping
@@ -21,7 +22,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from app.config.clients import canonical_customer_id
+from app.config.clients import CLIENT_CONFIGS, canonical_customer_id
 from app.services.excel_compat import (
     UNSUPPORTED_EXCEL_MESSAGE,
     excel_suffix,
@@ -62,6 +63,12 @@ from app.services.kongtong_unknown_issue_stage_b import (
 from app.services.kongtong_unknown_issue_stage_b_provider import (
     KongtongStageBAIProvider,
 )
+from app.services.kongtong_unknown_issue_final_excel_import import (
+    KongtongFinalExcelImportError,
+    build_final_result_import_template,
+    parse_final_result_excel,
+    write_final_result_excel,
+)
 from app.services.monthly_report_cycle_store import (
     MonthlyReportCycleStore,
     MonthlyUnknownIssueFinalConfirmedOverwriteError,
@@ -89,6 +96,10 @@ provider_logger = logging.getLogger("uvicorn.error")
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 DISPLAY_NAME = "崆峒胜境"
 STAGE_A_DOWNLOAD_FILENAME = "景区未知问题知识库匹配审核.xlsx"
+FINAL_IMPORT_TEMPLATE_FILENAME = "知识库未覆盖问题_导入模板.xlsx"
+KNOWN_CUSTOMER_DISPLAY_NAMES = tuple(
+    sorted({config.client_name for config in CLIENT_CONFIGS.values()})
+)
 MONTHLY_CYCLE_ROUTES = frozenset({("kongtong", "monthly")})
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 RESULT_TTL_SECONDS = 24 * 60 * 60
@@ -323,40 +334,86 @@ def _final_response(
 ) -> dict[str, Any]:
     data = record.data
     customer_id = str(record.metadata.get("customerId") or "")
-    return {
+    source = str(record.metadata.get("source") or data.get("source") or "ai_analysis")
+    response: dict[str, Any] = {
         "status": record.status,
         "message": message,
         "period_key": data.get("period_key"),
         "display_name": data.get("display_name") or DISPLAY_NAME,
         "final_status": record.status,
+        "source": source,
+        "source_label": "Excel导入" if source == "excel_import" else "AI分析",
         "confirmed_at": record.metadata.get("confirmedAt"),
         "rows": _final_rows(data.get("items")),
         "item_count": len(data.get("items") or []),
-        "filtered_count": len(data.get("filtered_items") or []),
-        "knowledge_version_changed": bool(
-            (data.get("source_lineage") or {}).get("knowledge_version_changed")
-        ),
         "download_url": (
             "/api/v1/monthly-unknown-issue/final/download/"
             f"{customer_id}/{data.get('period_key')}"
         ),
         "download_name": _final_excel_name(data),
     }
+    # Stage B lineage only exists for the AI channel; never fabricate it for an
+    # imported workbook.
+    if source != "excel_import":
+        response["filtered_count"] = len(data.get("filtered_items") or [])
+        response["knowledge_version_changed"] = bool(
+            (data.get("source_lineage") or {}).get("knowledge_version_changed")
+        )
+    return response
+
+
+def _load_any_unknown_issue_final(
+    customer_id: str, period_key: str
+) -> tuple[ReportCycleArtifactRecord | None, str | None]:
+    """Load the AI or the Excel-imported final artifact for one cycle.
+
+    Returns the most recently confirmed channel when both exist, otherwise the
+    most recently updated one, and ``None`` when neither has been written.
+    """
+
+    records: list[tuple[str, ReportCycleArtifactRecord]] = []
+    for source, loader in (
+        ("ai_analysis", monthly_unknown_issue_store.load_unknown_issue_final),
+        ("excel_import", monthly_unknown_issue_store.load_unknown_issue_final_excel),
+    ):
+        try:
+            records.append((source, loader(customer_id, period_key, require_confirmed=False)))
+        except ReportCycleNotFoundError:
+            continue
+    if not records:
+        return None, None
+    confirmed = [
+        item
+        for item in records
+        if item[1].status == "confirmed" and item[1].metadata.get("confirmedAt")
+    ]
+    if confirmed:
+        source, record = max(
+            confirmed, key=lambda item: str(item[1].metadata.get("confirmedAt"))
+        )
+        return record, source
+    source, record = max(
+        records, key=lambda item: str(item[1].metadata.get("updatedAt") or "")
+    )
+    return record, source
 
 
 def _next_action(stage_a_status: str, final_status: str) -> str:
     # Data cleaning is a parallel upstream module of the monthly report, not a
     # prerequisite of the unknown-issue workflow: the unknown-issue Excel already
     # carries its own calendar-month validation.
+    # The final result can be completed by either channel (AI Stage B or an
+    # imported workbook), so an existing final result always wins over the
+    # Stage A guidance.
+    if final_status == "confirmed":
+        return "completed"
+    if final_status == "draft":
+        return "confirm_final"
     if stage_a_status == "missing":
         return "run_stage_a"
     if stage_a_status == "draft":
         return "confirm_stage_a"
-    if final_status == "missing":
-        return "run_stage_b"
-    if final_status == "draft":
-        return "confirm_final"
-    return "completed"
+    return "run_stage_b"
 
 def _knowledge_sha(normalized_input: Mapping[str, Any]) -> str:
     files = normalized_input.get("source_files")
@@ -393,12 +450,9 @@ async def monthly_unknown_issue_status(
         except ReportCycleNotFoundError:
             stage_a_record = None
 
-        try:
-            final_record = monthly_unknown_issue_store.load_unknown_issue_final(
-                canonical_id, normalized_period, require_confirmed=False
-            )
-        except ReportCycleNotFoundError:
-            final_record = None
+        final_record, final_source = _load_any_unknown_issue_final(
+            canonical_id, normalized_period
+        )
 
         stage_a_status = stage_a_record.status if stage_a_record else "missing"
         final_status = final_record.status if final_record else "missing"
@@ -416,6 +470,22 @@ async def monthly_unknown_issue_status(
             ),
             "stage_a_exists": stage_a_record is not None,
             "final_status": final_status,
+            "final_source": final_source,
+            "final_source_label": (
+                "Excel导入" if final_source == "excel_import"
+                else "AI分析" if final_source == "ai_analysis"
+                else None
+            ),
+            "final_channels": {
+                "ai_analysis": (
+                    monthly_unknown_issue_store.cycle_directory(canonical_id, normalized_period)
+                    / "unknown-issue-final.json"
+                ).is_file(),
+                "excel_import": (
+                    monthly_unknown_issue_store.cycle_directory(canonical_id, normalized_period)
+                    / "unknown-issue-final-excel.json"
+                ).is_file(),
+            },
             "final_confirmed_at": (
                 final_record.metadata.get("confirmedAt") if final_record else None
             ),
@@ -618,12 +688,68 @@ async def confirm_stage_a(request: MonthlyUnknownIssueRequest) -> dict[str, Any]
         ) from None
 
 
+_STAGE_B_IN_FLIGHT: set[tuple[str, str]] = set()
+_STAGE_B_IN_FLIGHT_LOCK = threading.Lock()
+
+
+def _acquire_stage_b(key: tuple[str, str], request_id: str) -> None:
+    """Refuse a concurrent duplicate Stage B run for the same customer/month."""
+
+    with _STAGE_B_IN_FLIGHT_LOCK:
+        if key in _STAGE_B_IN_FLIGHT:
+            raise _request_error(
+                "STAGE_B_ALREADY_RUNNING",
+                "该客户与月份的Stage B正在运行中，请等待当前任务结束后再试。",
+                status.HTTP_409_CONFLICT,
+                request_id=request_id,
+            )
+        _STAGE_B_IN_FLIGHT.add(key)
+
+
+def _release_stage_b(key: tuple[str, str]) -> None:
+    with _STAGE_B_IN_FLIGHT_LOCK:
+        _STAGE_B_IN_FLIGHT.discard(key)
+
+
+def _stage_b_diagnostic(
+    request_id: str,
+    customer_id: str,
+    period_key: str,
+    elapsed: float,
+    *,
+    code: str,
+    message: str,
+) -> None:
+    """Structured, secret-free Stage B failure record.
+
+    The message already carries the failing group_id / field / rule produced by
+    the Stage B validators; no prompt text, file content or credential is logged.
+    """
+
+    provider_logger.error(
+        "崆峒未知问题Stage B失败 request_id=%s customer=%s period=%s elapsed=%.3fs code=%s reason=%s",
+        request_id,
+        customer_id,
+        period_key,
+        elapsed,
+        code,
+        message,
+    )
+
+
 @router.post("/stage-b/run")
 async def run_stage_b(request: MonthlyUnknownIssueRequest) -> dict[str, Any]:
+    started = time.perf_counter()
+    request_id = uuid4().hex[:12]
+    guard_key = (
+        canonical_customer_id(str(request.customer_id or "")),
+        str(request.period_key or ""),
+    )
     try:
         canonical_id, normalized_period = _validate_context(
             request.customer_id, request.period_key
         )
+        _acquire_stage_b(guard_key, request_id)
         stage_a_record = _require_confirmed_stage_a(canonical_id, normalized_period)
         _ensure_final_writable(canonical_id, normalized_period)
 
@@ -657,7 +783,14 @@ async def run_stage_b(request: MonthlyUnknownIssueRequest) -> dict[str, Any]:
             )
 
         provider = get_scenic_stage_b_provider()
-        provider_logger.info("崆峒未知问题Stage B provider: %s", type(provider).__name__)
+        provider_logger.info(
+            "崆峒未知问题Stage B开始 request_id=%s customer=%s period=%s provider=%s stage_a_items=%s",
+            request_id,
+            canonical_id,
+            normalized_period,
+            type(provider).__name__,
+            len(stage_a_record.data.get("items") or []),
+        )
         final_result = await run_in_threadpool(
             build_kongtong_unknown_issue_final,
             stage_a_record.data,
@@ -674,21 +807,53 @@ async def run_stage_b(request: MonthlyUnknownIssueRequest) -> dict[str, Any]:
             normalized_period,
             final_result,
         )
-        return _final_response(record, message="最终知识库未覆盖问题已生成，请确认。")
+        response = _final_response(record, message="最终知识库未覆盖问题已生成，请确认。")
+        elapsed = time.perf_counter() - started
+        response["request_id"] = request_id
+        response["elapsed_seconds"] = round(elapsed, 3)
+        provider_logger.info(
+            "崆峒未知问题Stage B完成 request_id=%s customer=%s period=%s final_items=%s elapsed=%.3fs",
+            request_id,
+            canonical_id,
+            normalized_period,
+            len(final_result.get("items") or []),
+            elapsed,
+        )
+        return response
     except AIProviderConfigurationError as exc:
+        _stage_b_diagnostic(
+            request_id, guard_key[0], guard_key[1], time.perf_counter() - started,
+            code="AI_PROVIDER_NOT_CONFIGURED", message=str(exc),
+        )
         raise _request_error(
             "AI_PROVIDER_NOT_CONFIGURED",
             str(exc),
             status.HTTP_503_SERVICE_UNAVAILABLE,
         ) from None
     except (AIProcessingError, AIOutputValidationError) as exc:
+        _stage_b_diagnostic(
+            request_id, guard_key[0], guard_key[1], time.perf_counter() - started,
+            code="AI_PROCESSING_FAILED", message=str(exc),
+        )
         raise _request_error(
-            "AI_PROCESSING_FAILED", str(exc), status.HTTP_502_BAD_GATEWAY
+            "AI_PROCESSING_FAILED",
+            str(exc),
+            status.HTTP_502_BAD_GATEWAY,
+            request_id=request_id,
         ) from None
     except (KongtongStageBInputError, KongtongStageBAIOutputError) as exc:
-        raise _request_error("PROCESSING_FAILED", str(exc)) from None
+        # The Stage B validators name the exact failing group_id / field / rule.
+        _stage_b_diagnostic(
+            request_id, guard_key[0], guard_key[1], time.perf_counter() - started,
+            code="PROCESSING_FAILED", message=str(exc),
+        )
+        raise _request_error("PROCESSING_FAILED", str(exc), request_id=request_id) from None
     except KongtongStageBError as exc:
-        raise _request_error("PROCESSING_FAILED", str(exc)) from None
+        _stage_b_diagnostic(
+            request_id, guard_key[0], guard_key[1], time.perf_counter() - started,
+            code="PROCESSING_FAILED", message=str(exc),
+        )
+        raise _request_error("PROCESSING_FAILED", str(exc), request_id=request_id) from None
     except MonthlyUnknownIssueFinalConfirmedOverwriteError:
         raise _request_error(
             "FINAL_ALREADY_CONFIRMED",
@@ -708,13 +873,27 @@ async def run_stage_b(request: MonthlyUnknownIssueRequest) -> dict[str, Any]:
             "最终结果无法保存，请稍后重试。",
             status.HTTP_500_INTERNAL_SERVER_ERROR,
         ) from None
-    except Exception:
-        logger.exception("崆峒未知问题Stage B运行发生未预期异常")
+    except Exception as exc:
+        _stage_b_diagnostic(
+            request_id, guard_key[0], guard_key[1], time.perf_counter() - started,
+            code="INTERNAL_ERROR", message=f"{type(exc).__name__}: {exc}",
+        )
+        logger.exception(
+            "崆峒未知问题Stage B运行发生未预期异常 request_id=%s customer=%s period=%s",
+            request_id,
+            guard_key[0],
+            guard_key[1],
+        )
         raise _request_error(
             "INTERNAL_ERROR",
             "生成最终未覆盖问题时出现异常，请稍后重试。",
             status.HTTP_500_INTERNAL_SERVER_ERROR,
+            request_id=request_id,
         ) from None
+    finally:
+        # Always release the in-flight slot, including validation failures that
+        # happened before the guard was acquired.
+        _release_stage_b(guard_key)
 
 
 @router.post("/final/confirm")
@@ -723,10 +902,20 @@ async def confirm_final(request: MonthlyUnknownIssueRequest) -> dict[str, Any]:
         canonical_id, normalized_period = _validate_context(
             request.customer_id, request.period_key
         )
-        record = monthly_unknown_issue_store.confirm_unknown_issue_final(
-            canonical_id, normalized_period
-        )
-        return _final_response(record, message="最终未覆盖问题已确认。")
+        # Two mutually exclusive final channels exist.  The AI artifact keeps
+        # precedence when it has been written; otherwise the imported workbook is
+        # confirmed.  Neither ever overwrites the other.
+        try:
+            record = monthly_unknown_issue_store.confirm_unknown_issue_final(
+                canonical_id, normalized_period
+            )
+            message = "最终未覆盖问题已确认。"
+        except ReportCycleNotFoundError:
+            record = monthly_unknown_issue_store.confirm_unknown_issue_final_excel(
+                canonical_id, normalized_period
+            )
+            message = "Excel导入的最终未覆盖问题已确认。"
+        return _final_response(record, message=message)
     except ReportCycleNotConfirmedError:
         raise _request_error(
             "FINAL_NOT_DRAFT",
@@ -801,15 +990,22 @@ async def download_stage_a(customer_id: str, period_key: str) -> FileResponse:
 async def download_final(customer_id: str, period_key: str) -> FileResponse:
     try:
         canonical_id, normalized_period = _validate_context(customer_id, period_key)
-        record = monthly_unknown_issue_store.load_unknown_issue_final(
-            canonical_id, normalized_period, require_confirmed=False
-        )
+        record, source = _load_any_unknown_issue_final(canonical_id, normalized_period)
+        if record is None:
+            raise ReportCycleNotFoundError("未找到未知问题最终结果。")
         _cleanup_results()
         job_directory = _TEMP_ROOT / uuid4().hex
         job_directory.mkdir(parents=True, exist_ok=False)
-        output_path = await run_in_threadpool(
-            export_kongtong_unknown_issue_final_excel, record.data, job_directory
-        )
+        if source == "excel_import":
+            output_path = await run_in_threadpool(
+                write_final_result_excel,
+                record.data,
+                job_directory / _final_excel_name(record.data),
+            )
+        else:
+            output_path = await run_in_threadpool(
+                export_kongtong_unknown_issue_final_excel, record.data, job_directory
+            )
         _RESULT_FILES[str(job_directory.name)] = output_path
         return FileResponse(
             output_path,
@@ -837,6 +1033,106 @@ async def download_final(customer_id: str, period_key: str) -> FileResponse:
             "最终Excel生成失败，请稍后重试。",
             status.HTTP_500_INTERNAL_SERVER_ERROR,
         ) from None
+
+
+@router.get("/final/excel/template")
+async def download_final_excel_template() -> FileResponse:
+    """Download the blank import template for the Excel fallback channel."""
+
+    try:
+        _cleanup_results()
+        job_directory = _TEMP_ROOT / uuid4().hex
+        job_directory.mkdir(parents=True, exist_ok=False)
+        output_path = await run_in_threadpool(
+            build_final_result_import_template,
+            job_directory / FINAL_IMPORT_TEMPLATE_FILENAME,
+        )
+        _RESULT_FILES[str(job_directory.name)] = output_path
+        return FileResponse(
+            output_path,
+            media_type=XLSX_MEDIA_TYPE,
+            filename=FINAL_IMPORT_TEMPLATE_FILENAME,
+        )
+    except HTTPException:
+        raise
+    except OSError:
+        logger.exception("崆峒未知问题导入模板生成失败")
+        raise _request_error(
+            "EXPORT_FAILED",
+            "导入模板生成失败，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+
+
+@router.post("/final/excel/import")
+async def import_final_excel(
+    customer_id: Annotated[str, Form(description="客户ID")],
+    period_key: Annotated[str, Form(description="报告月份，YYYY-MM")],
+    final_result_file: Annotated[
+        UploadFile | None, File(description="最终分析结果Excel")
+    ] = None,
+) -> dict[str, Any]:
+    """Import an externally finished unknown-issue workbook as the final result.
+
+    This channel never calls the AI, never re-runs Stage A/B and never touches the
+    Stage A history.  A failed import leaves every existing artifact untouched.
+    """
+
+    job_directory: Path | None = None
+    try:
+        canonical_id, normalized_period = _validate_context(customer_id, period_key)
+        upload = _validate_upload(final_result_file, "最终分析结果")
+        job_directory = _TEMP_ROOT / uuid4().hex
+        job_directory.mkdir(parents=True, exist_ok=False)
+        destination = job_directory / (upload.filename or "final-result.xlsx")
+        await _save_upload(upload, destination, "最终分析结果")
+        payload = await run_in_threadpool(
+            parse_final_result_excel,
+            destination,
+            customer_id=canonical_id,
+            period_key=normalized_period,
+            display_name=DISPLAY_NAME,
+            known_display_names=KNOWN_CUSTOMER_DISPLAY_NAMES,
+        )
+        record = await run_in_threadpool(
+            monthly_unknown_issue_store.save_unknown_issue_final_excel_draft,
+            canonical_id,
+            normalized_period,
+            payload,
+        )
+        return _final_response(
+            record,
+            message=(
+                f"Excel导入完成：已读取{len(payload['items'])}条未覆盖问题，"
+                "确认后该结果可供月报生成读取。"
+            ),
+        )
+    except UploadRequestError as exc:
+        raise _request_error("INVALID_INPUT", str(exc)) from None
+    except KongtongFinalExcelImportError as exc:
+        raise _request_error("FINAL_IMPORT_INVALID", str(exc)) from None
+    except MonthlyUnknownIssueFinalConfirmedOverwriteError:
+        raise _request_error(
+            "FINAL_ALREADY_CONFIRMED",
+            "该月份Excel导入结果已确认；如需更新，请先确认后重新导入新的月份文件。",
+            status.HTTP_409_CONFLICT,
+        ) from None
+    except HTTPException:
+        raise
+    except ReportCycleIntegrityError as exc:
+        raise _request_error(
+            "FINAL_ARTIFACT_INVALID", str(exc), status.HTTP_409_CONFLICT
+        ) from None
+    except ReportCycleStoreError:
+        logger.exception("崆峒未知问题Excel导入保存失败")
+        raise _request_error(
+            "UNKNOWN_ISSUE_STORE_FAILED",
+            "导入结果无法保存，请稍后重试。",
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from None
+    finally:
+        if job_directory is not None:
+            shutil.rmtree(job_directory, ignore_errors=True)
 
 
 def _remove_result(analysis_id: str, output_path: Path) -> None:

@@ -827,6 +827,25 @@ svg { width: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-l
 .report-cycle-ready-message { margin-top: 14px; padding: 11px 13px; border-radius: 9px; color: #64748b; background: #f1f5f9; font-size: 10px; }
 .report-cycle-ready-message[data-status="ready"] { color: #167253; background: #ecfdf5; }
 .report-cycle-ready-message[data-status="blocked"] { color: #8a650b; background: #fffbeb; }
+
+/* 月报闭环与Excel备用通道（最小增量样式，复用既有视觉规范） */
+.clean-confirm-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.clean-confirm-actions .secondary-button,
+.clean-confirm-actions .primary-button { white-space: nowrap; }
+.unknown-file-button { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border: 1px dashed #9fb8d6; border-radius: 9px; color: #1e4e8c; background: #f4f8fd; font-size: 10px; cursor: pointer; }
+.unknown-file-button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.unknown-import-panel { margin-top: 20px; padding: 16px; border: 1px solid #e2e8f0; border-radius: 11px; background: #fbfdff; }
+.unknown-import-heading b { color: #1e3a5f; font-size: 12px; }
+.unknown-import-heading p { margin: 6px 0 0; color: #64748b; font-size: 9px; line-height: 1.55; }
+.unknown-import-row { margin-top: 14px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.unknown-import-filename { color: #64748b; font-size: 10px; }
+.unknown-import-note { margin: 10px 0 0; color: #94a3b8; font-size: 9px; line-height: 1.55; }
+.unknown-import-note[data-status="error"] { color: #b42318; }
+.unknown-import-note[data-status="ok"] { color: #167253; }
+.monthly-report-template-actions { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #e2e8f0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.monthly-report-generate-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.monthly-report-generate-panel { flex-wrap: wrap; }
+.monthly-report-generate-panel #monthly-report-generation-message { width: 100%; }
 .report-cycle-actions { margin-top: 14px; }
 .report-cycle-actions p { margin: 0; color: #64748b; font-size: 9px; }
 [data-report-monthly-only][hidden], [data-report-weekly-only][hidden] { display: none !important; }

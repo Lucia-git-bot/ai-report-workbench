@@ -78,6 +78,112 @@ _PLOT_BOTTOM = 440.0
 _PLOT_HEIGHT = _PLOT_BOTTOM - _PLOT_TOP
 _SOURCE_SLOT_COUNT = 31
 
+_BAR_PATTERN = r'<rect\b(?=[^>]*\brx="2")(?=[^>]*\bwidth="13\.3")[^>]*></rect>'
+_CIRCLE_PATTERN = r'<circle\b[^>]*></circle>'
+_DATE_LABEL_PATTERN = r'<text\b(?=[^>]*\bclass="[^"]*\bmonth-label\b[^"]*")[^>]*>[\s\S]*?</text>'
+_VALUE_LABEL_PATTERN = r'<text\b(?=[^>]*\bclass="[^"]*\bmonth-value\b[^"]*")[^>]*>[\s\S]*?</text>'
+
+
+def _canonical_slot_centers(count: int = _SOURCE_SLOT_COUNT) -> list[float]:
+    step = (_PLOT_RIGHT - _PLOT_LEFT) / (count * 2)
+    return [_PLOT_LEFT + step * (2 * index + 1) for index in range(count)]
+
+
+def _rebuild_family(svg: str, nodes: list[re.Match[str]], tags: list[str]) -> str:
+    """Replace one node family with ``tags``, keeping the family's position."""
+
+    if not nodes:
+        raise KongtongMonthlyHtmlWriterError("每日SVG缺少可重建的节点族。")
+    for index in range(len(nodes) - 1, -1, -1):
+        node = nodes[index]
+        replacement = "".join(tags) if index == 0 else ""
+        svg = svg[: node.start()] + replacement + svg[node.end() :]
+    return svg
+
+
+def _ensure_canonical_day_slots(svg: str) -> str:
+    """Normalise a daily chart whose day slots are not the canonical 31 grid.
+
+    The original PPTX-derived charts omit slots for days without data — the
+    customer's 2026-08 IM chart has 28 slots because three August days had no IM
+    record.  The rest of this writer (and its audit) is built on the canonical
+    31-slot grid, so the missing slots are rebuilt here on exactly the same
+    geometry grid, reusing each family's own node markup.  CSS, plot area, bar
+    width, colours, legend and every non-slot node stay untouched, and a chart
+    that already uses the canonical grid is returned byte-for-byte unchanged.
+    """
+
+    bar_nodes = list(re.finditer(_BAR_PATTERN, svg))
+    circle_nodes = list(re.finditer(_CIRCLE_PATTERN, svg))
+    date_nodes = list(re.finditer(_DATE_LABEL_PATTERN, svg))
+    value_nodes = list(re.finditer(_VALUE_LABEL_PATTERN, svg))
+    if (
+        len(bar_nodes) == _SOURCE_SLOT_COUNT * 2
+        and len(circle_nodes) == _SOURCE_SLOT_COUNT
+        and len(date_nodes) == 16
+        and len(value_nodes) == 16
+    ):
+        return svg
+    if len(bar_nodes) % 2 or len(bar_nodes) // 2 != len(circle_nodes):
+        raise KongtongMonthlyHtmlWriterError("每日SVG的柱状节点与折线点数量不一致。")
+    if not bar_nodes or not circle_nodes:
+        raise KongtongMonthlyHtmlWriterError("每日SVG缺少柱状或折线节点。")
+
+    if not date_nodes or not value_nodes:
+        raise KongtongMonthlyHtmlWriterError("每日SVG缺少隔日日期或比例标签槽位。")
+    centers = _canonical_slot_centers()
+    existing_centers = [_svg_float(node.group(0), "cx") for node in circle_nodes]
+    offsets = (
+        _svg_float(bar_nodes[0].group(0), "x") - existing_centers[0],
+        _svg_float(bar_nodes[1].group(0), "x") - existing_centers[0],
+    )
+    bar_templates = (bar_nodes[-2].group(0), bar_nodes[-1].group(0))
+    circle_template = circle_nodes[-1].group(0)
+    date_template = date_nodes[-1].group(0)
+    value_template = value_nodes[-1].group(0)
+
+    # Bars: one pair per canonical day, document order (series 0, series 1).
+    rebuilt_bars: list[str] = []
+    for day in range(_SOURCE_SLOT_COUNT):
+        for series in range(2):
+            tag = _svg_attribute(
+                bar_templates[series], "x", f"{centers[day] + offsets[series]:.1f}"
+            )
+            tag = _svg_attribute(tag, "height", "0.0")
+            tag = _svg_attribute(tag, "y", f"{_PLOT_BOTTOM:.1f}")
+            rebuilt_bars.append(tag)
+    svg = _rebuild_family(svg, bar_nodes, rebuilt_bars)
+
+    circle_nodes = list(re.finditer(_CIRCLE_PATTERN, svg))
+    svg = _rebuild_family(
+        svg,
+        circle_nodes,
+        [
+            _svg_attribute(circle_template, "cx", f"{centers[day]:.1f}")
+            for day in range(_SOURCE_SLOT_COUNT)
+        ],
+    )
+
+    date_nodes = list(re.finditer(_DATE_LABEL_PATTERN, svg))
+    svg = _rebuild_family(
+        svg,
+        date_nodes,
+        [
+            _svg_attribute(date_template, "x", f"{centers[(slot * 2) % _SOURCE_SLOT_COUNT]:.1f}")
+            for slot in range(16)
+        ],
+    )
+
+    value_nodes = list(re.finditer(_VALUE_LABEL_PATTERN, svg))
+    return _rebuild_family(
+        svg,
+        value_nodes,
+        [
+            _svg_attribute(value_template, "x", f"{centers[(slot * 2) % _SOURCE_SLOT_COUNT]:.1f}")
+            for slot in range(16)
+        ],
+    )
+
 
 def _replace_once(text: str, pattern: str, replacement: str, *, label: str) -> str:
     result, count = re.subn(pattern, lambda _: replacement, text, count=1, flags=re.DOTALL)
@@ -320,8 +426,10 @@ def _update_daily_svg_fragment(
     for match, replacement in reversed(list(zip(axis_nodes, replacements))):
         svg = svg[: match.start()] + replacement + svg[match.end() :]
 
-    bar_pattern = r'<rect\b(?=[^>]*\brx="2")(?=[^>]*\bwidth="13\.3")[^>]*></rect>'
-    bar_nodes = list(re.finditer(bar_pattern, svg))
+    # Charts authored without the canonical 31 day slots (because the source
+    # month had days without data) are rebuilt onto the canonical grid first.
+    svg = _ensure_canonical_day_slots(svg)
+    bar_nodes = list(re.finditer(_BAR_PATTERN, svg))
     if len(bar_nodes) != _SOURCE_SLOT_COUNT * 2:
         raise KongtongMonthlyHtmlWriterError("每日SVG必须包含31组双柱节点。")
     bar_replacements: list[str] = []
@@ -337,8 +445,7 @@ def _update_daily_svg_fragment(
     for match, replacement in reversed(list(zip(bar_nodes, bar_replacements))):
         svg = svg[: match.start()] + replacement + svg[match.end() :]
 
-    circle_pattern = r'<circle\b[^>]*></circle>'
-    circle_nodes = list(re.finditer(circle_pattern, svg))
+    circle_nodes = list(re.finditer(_CIRCLE_PATTERN, svg))
     if len(circle_nodes) != _SOURCE_SLOT_COUNT:
         raise KongtongMonthlyHtmlWriterError("每日SVG必须包含31个折线点。")
     centers = [_svg_float(match.group(0), "cx") for match in circle_nodes]
@@ -369,8 +476,7 @@ def _update_daily_svg_fragment(
         rendered_segments.append(_svg_attribute(_svg_attribute(source_polyline, "points", ""), "visibility", "hidden"))
     svg = svg[: polylines[0].start()] + "".join(rendered_segments) + svg[polylines[0].end() :]
 
-    date_pattern = r'<text\b(?=[^>]*\bclass="[^"]*\bmonth-label\b[^"]*")[^>]*>[\s\S]*?</text>'
-    date_nodes = list(re.finditer(date_pattern, svg))
+    date_nodes = list(re.finditer(_DATE_LABEL_PATTERN, svg))
     if len(date_nodes) != 16:
         raise KongtongMonthlyHtmlWriterError("每日SVG必须包含16个隔日日期标签槽位。")
     month = int(str(rows[0]["date"])[5:7])
@@ -384,8 +490,7 @@ def _update_daily_svg_fragment(
     for match, replacement in reversed(list(zip(date_nodes, date_replacements))):
         svg = svg[: match.start()] + replacement + svg[match.end() :]
 
-    label_pattern = r'<text\b(?=[^>]*\bclass="[^"]*\bmonth-value\b[^"]*")[^>]*>[\s\S]*?</text>'
-    label_nodes = list(re.finditer(label_pattern, svg))
+    label_nodes = list(re.finditer(_VALUE_LABEL_PATTERN, svg))
     label_replacements: list[str] = []
     for match in label_nodes:
         x = _svg_float(match.group(0), "x")

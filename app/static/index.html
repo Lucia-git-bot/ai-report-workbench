@@ -242,7 +242,7 @@
                 <section class="kongtong-clean-module"><h4>呼出数据</h4><div class="clean-metric-grid" id="kongtong-clean-outbound-metrics"></div><div class="clean-daily-table-wrap"><table class="clean-daily-table"><thead><tr><th>日期</th><th>呼出总量</th><th>呼出成功量</th><th>呼出成功率</th></tr></thead><tbody id="kongtong-clean-outbound-daily"></tbody></table></div></section>
                 <section class="kongtong-clean-module"><h4>AI智能客服</h4><div class="clean-metric-grid" id="kongtong-clean-ai-metrics"></div><div class="clean-daily-table-wrap"><table class="clean-daily-table"><thead><tr><th>日期</th><th>AI接入会话数</th><th>全自动解决会话数</th><th>AI自助解决率</th></tr></thead><tbody id="kongtong-clean-ai-daily"></tbody></table></div></section>
                 <section class="kongtong-clean-module"><h4>IM服务</h4><div class="clean-metric-grid" id="kongtong-clean-im-metrics"></div><div class="clean-daily-table-wrap"><table class="clean-daily-table"><thead><tr><th>日期</th><th>IM会话总量</th><th>机器人会话量</th><th>人工会话量</th><th>会话自动解决率</th></tr></thead><tbody id="kongtong-clean-im-daily"></tbody></table></div></section>
-                <div class="clean-confirm-bar"><div><b id="kongtong-clean-confirm-title">数据待确认</b><p id="kongtong-clean-confirm-copy">确认后，该月份数据才能供后续模块读取。</p></div><button class="primary-button" type="button" id="kongtong-clean-confirm-button"><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/><circle cx="12" cy="12" r="9"/></svg><span>确认保存</span></button></div>
+                <div class="clean-confirm-bar"><div><b id="kongtong-clean-confirm-title">数据待确认</b><p id="kongtong-clean-confirm-copy">确认后，该月份数据才能供后续模块读取。</p></div><div class="clean-confirm-actions"><button class="secondary-button" type="button" id="kongtong-clean-export-button"><svg viewBox="0 0 24 24"><path d="M12 3v11m0 0 4-4m-4 4-4-4"/><path d="M4 19h16"/></svg><span>导出清洗结果Excel</span></button><button class="primary-button" type="button" id="kongtong-clean-confirm-button"><svg viewBox="0 0 24 24"><path d="m6 12 4 4 8-8"/><circle cx="12" cy="12" r="9"/></svg><span>确认保存</span></button></div></div>
               </div>
             </section>
           </section>
@@ -684,6 +684,24 @@
                   <h4 class="unknown-stage-heading">最终知识库未覆盖问题</h4>
                   <div class="unknown-table-wrap"><table class="unknown-result-table"><thead><tr><th>序号</th><th>分类</th><th>游客自然问法</th><th>当前状态</th></tr></thead><tbody id="kongtong-unknown-final-body"></tbody></table></div>
                 </div>
+
+                <section class="unknown-import-panel" id="kongtong-unknown-import-panel" aria-labelledby="kongtong-unknown-import-title">
+                  <div class="unknown-import-heading">
+                    <b id="kongtong-unknown-import-title">上传最终分析结果Excel（备用通道）</b>
+                    <p>不调用AI、不重跑Stage A/Stage B；导入预览并确认后，月报生成即可读取该结果。</p>
+                  </div>
+                  <div class="unknown-import-row">
+                    <label class="unknown-file-button" for="kongtong-unknown-final-file">
+                      <svg viewBox="0 0 24 24"><path d="M12 3v11m0 0 4-4m-4 4-4-4"/><path d="M4 19h16"/></svg>
+                      <span>选择最终结果Excel</span>
+                    </label>
+                    <input type="file" id="kongtong-unknown-final-file" accept=".xls,.xlsx" hidden />
+                    <span class="unknown-import-filename" id="kongtong-unknown-final-file-name">未选择文件</span>
+                    <button class="secondary-button" type="button" id="kongtong-unknown-final-template-download">下载导入模板</button>
+                    <button class="primary-button" type="button" id="kongtong-unknown-final-import-button">导入并预览</button>
+                  </div>
+                  <p class="unknown-import-note" id="kongtong-unknown-import-note">工作表需为「知识库未覆盖问题」，字段：序号、分类、游客自然问法、回复答案（回复答案须为空）。</p>
+                </section>
               </section>
             </div>
           </section>
@@ -750,7 +768,7 @@
               <section class="unknown-process-card" aria-labelledby="monthly-report-process-title">
                 <div class="unknown-process-heading">
                   <b id="monthly-report-process-title">生成流程</b>
-                  <small>本轮已接入月份选择与数据准备检查</small>
+                  <small>读取同一客户、同一月份已确认的正式结果，复用上月母版生成HTML</small>
                 </div>
                 <div class="unknown-process-flow monthly-report-flow" aria-label="选择报告月份，检查数据准备情况，生成月报，预览检查，下载HTML">
                   <span data-step-status="active">1. 选择报告月份</span><i aria-hidden="true">→</i>
@@ -785,20 +803,34 @@
               </section>
 
               <section class="panel report-cycle-panel" aria-labelledby="monthly-report-template-title">
-                <div class="panel-header compact"><div><span class="step-number">03</span><div><h3 id="monthly-report-template-title">上月报告母版</h3><p>预留上月最终HTML母版及环比来源</p></div></div></div>
+                <div class="panel-header compact"><div><span class="step-number">03</span><div><h3 id="monthly-report-template-title">上月报告母版</h3><p>固定母版：上月最终HTML，仅替换本月数据</p></div></div></div>
                 <div class="monthly-report-template-status">
                   <div><span>上月报告月份</span><strong id="monthly-report-previous-period">—</strong></div>
-                  <div><span>母版状态</span><strong>未找到</strong></div>
-                  <p>历史HTML存储能力尚未接入，本轮仅保留页面位置和后续接口边界。</p>
+                  <div><span>母版状态</span><strong id="monthly-report-template-state">未读取</strong></div>
+                  <p id="monthly-report-template-copy">选择报告月份后自动检查该客户的上月最终HTML母版。</p>
+                </div>
+                <div class="monthly-report-template-actions">
+                  <label class="unknown-file-button" for="monthly-report-master-file">
+                    <svg viewBox="0 0 24 24"><path d="M12 3v11m0 0 4-4m-4 4-4-4"/><path d="M4 19h16"/></svg>
+                    <span>选择上月最终HTML</span>
+                  </label>
+                  <input type="file" id="monthly-report-master-file" accept=".html,.htm" hidden />
+                  <span class="unknown-import-filename" id="monthly-report-master-name">未选择文件</span>
+                  <button class="primary-button" type="button" id="monthly-report-master-upload">上传并保存母版</button>
                 </div>
               </section>
 
               <section class="panel monthly-report-generate-panel" aria-labelledby="monthly-report-generate-title">
                 <div><h3 id="monthly-report-generate-title">生成月报</h3><p id="monthly-report-generate-hint">请先完成并确认全部月报数据模块。</p></div>
-                <button class="primary-button" type="button" id="monthly-report-generate-button" disabled>
-                  <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg>
-                  <span>等待数据准备完成</span>
-                </button>
+                <div class="monthly-report-generate-actions">
+                  <button class="primary-button" type="button" id="monthly-report-generate-button" disabled>
+                    <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v5h5M9 13h7m-7 4h5"/></svg>
+                    <span>等待数据准备完成</span>
+                  </button>
+                  <button class="secondary-button" type="button" id="monthly-report-preview-button" hidden>预览HTML</button>
+                  <button class="secondary-button" type="button" id="monthly-report-download-button" hidden>下载HTML</button>
+                </div>
+                <div class="report-cycle-ready-message" id="monthly-report-generation-message" data-status="empty" hidden></div>
               </section>
             </section>
 
