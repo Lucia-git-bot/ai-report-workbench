@@ -337,6 +337,22 @@
                   <button type="button" data-open-requirements>查看数据要求 <span>→</span></button>
                 </div>
 
+                <div class="month-assertion" id="hot-intent-month-assert-block" hidden>
+                  <label class="month-assertion-check" for="hot-intent-month-assert">
+                    <input type="checkbox" id="hot-intent-month-assert" />
+                    <span>我已核对：本月上传文件属于所选报告月份，上月上传文件属于上一自然月。</span>
+                  </label>
+                  <p id="hot-intent-month-assert-note">系统无法自动识别当前Excel中的数据月份，请根据实际导出周期确认。</p>
+                </div>
+
+                <div class="month-assertion" id="hot-intent-reuse-warning" data-risk="true" hidden>
+                  <div class="month-assertion-check">
+                    <span id="hot-intent-reuse-warning-text">当前本月文件与历史已确认月份的本月文件完全相同。</span>
+                  </div>
+                  <p>文件内容一致只说明文件本身相同，不代表数据月份正确。如确认该文件确为本月数据，可继续分析；如需更正，请重新选择文件。</p>
+                  <button class="secondary-button" type="button" id="hot-intent-reuse-continue">确认仍使用此文件继续分析</button>
+                </div>
+
                 <div class="analysis-error" id="analysis-error" role="alert" hidden></div>
 
                 <div class="panel-actions">

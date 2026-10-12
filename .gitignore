@@ -31,6 +31,9 @@ secrets.json
 *.p12
 *.pfx
 
+# Local code/config backups (never commit)
+*.bak
+
 # Real customer data, uploads and runtime state
 data/
 upload/

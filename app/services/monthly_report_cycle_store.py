@@ -41,6 +41,10 @@ UNKNOWN_ISSUE_FINAL_METADATA_FILENAME = "unknown-issue-final-metadata.json"
 # artifact so an import can never destroy Stage B lineage.
 UNKNOWN_ISSUE_FINAL_EXCEL_DATA_FILENAME = "unknown-issue-final-excel.json"
 UNKNOWN_ISSUE_FINAL_EXCEL_METADATA_FILENAME = "unknown-issue-final-excel-metadata.json"
+# Source roles as written into metadata (kept for legacy artifacts that only have
+# the human-readable role, without the newer roleKey).
+CURRENT_SOURCE_ROLE = "本月热门意图源数据"
+PREVIOUS_SOURCE_ROLE = "上月热门意图源数据"
 
 
 class MonthlyDataCleaningConfirmedOverwriteError(ReportCycleIntegrityError):
@@ -88,6 +92,21 @@ def _json_bytes(value: Mapping[str, Any]) -> bytes:
 
 def _sha256(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
+
+
+_MAX_SOURCE_FILE_NAME_LENGTH = 200
+
+
+def sanitize_source_file_name(value: object) -> str:
+    """Return a display-only base file name for provenance records.
+
+    A client-supplied name never keeps a directory component, so a local path
+    (``C:\\Users\\...\\x.xlsx``) can never be persisted into an artifact.
+    """
+
+    raw = str(value or "").replace("\\", "/").split("/")[-1]
+    cleaned = "".join(ch for ch in raw if ch.isprintable() and ch not in {'"', "'"}).strip()
+    return cleaned[:_MAX_SOURCE_FILE_NAME_LENGTH]
 
 
 def _validate_payload(
@@ -225,17 +244,36 @@ class MonthlyReportCycleStore:
         return self.root / canonical_id / normalize_period_key(period_key)
 
     @staticmethod
-    def source_file_metadata(source: str | Path, *, role: str) -> dict[str, Any]:
+    def source_file_metadata(
+        source: str | Path,
+        *,
+        role: str,
+        role_key: str | None = None,
+        original_name: str | None = None,
+        uploaded_at: str | None = None,
+    ) -> dict[str, Any]:
         path = Path(source)
         if not path.is_file():
             raise ReportCycleStoreError(f"{role}文件不存在或无法读取。")
         content = path.read_bytes()
-        return {
+        item: dict[str, Any] = {
             "role": role,
             "fileName": path.name,
             "sizeBytes": len(content),
             "sha256": _sha256(content),
         }
+        # Additive provenance fields only: existing keys (role/fileName/sizeBytes/
+        # sha256) keep their meaning, and artifacts written before this feature
+        # simply lack the extra keys.
+        if role_key:
+            item["roleKey"] = str(role_key)
+        if original_name is not None:
+            sanitized = sanitize_source_file_name(original_name)
+            if sanitized:
+                item["originalName"] = sanitized
+        if uploaded_at:
+            item["uploadedAt"] = str(uploaded_at)
+        return item
 
     @staticmethod
     def _atomic_write(path: Path, content: bytes) -> None:
@@ -251,6 +289,79 @@ class MonthlyReportCycleStore:
             temporary.unlink(missing_ok=True)
             raise ReportCycleStoreError(f"月报周期数据无法安全写入：{path.name}。") from exc
 
+    def find_confirmed_current_source_matches(
+        self,
+        customer_id: str,
+        *,
+        sha256: str,
+        exclude_period: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Find confirmed months of this customer whose 本月源文件 has this SHA256.
+
+        Only that customer's confirmed hot-intent artifacts are inspected: drafts,
+        other customers and entries whose role or SHA256 cannot be read reliably
+        are skipped instead of guessed.  A SHA256 match only means the file
+        content is identical — it never proves the workbook's data month.
+        """
+
+        canonical_id = canonical_customer_id(customer_id)
+        digest = str(sha256 or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            return []
+        root = self.root / canonical_id
+        if not root.is_dir():
+            return []
+        excluded: str | None = None
+        if exclude_period:
+            try:
+                excluded = normalize_period_key(exclude_period)
+            except ReportCycleIntegrityError:
+                excluded = str(exclude_period)
+        matches: list[dict[str, Any]] = []
+        for directory in sorted(root.iterdir()):
+            if (
+                not directory.is_dir()
+                or re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", directory.name) is None
+            ):
+                continue
+            if excluded is not None and directory.name == excluded:
+                continue
+            metadata_path = directory / HOT_INTENT_METADATA_FILENAME
+            if not metadata_path.is_file():
+                continue
+            try:
+                metadata = json.loads(metadata_path.read_text("utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(metadata, Mapping) or metadata.get("status") != "confirmed":
+                continue
+            if (
+                metadata.get("customerId") != canonical_id
+                or metadata.get("reportType") != "monthly"
+                or metadata.get("periodKey") != directory.name
+            ):
+                continue
+            for item in metadata.get("sourceFiles") or []:
+                if not isinstance(item, Mapping):
+                    continue
+                role_key = item.get("roleKey")
+                role = item.get("role")
+                if role_key != "current" and role != CURRENT_SOURCE_ROLE:
+                    continue
+                item_digest = str(item.get("sha256") or "").strip().lower()
+                if re.fullmatch(r"[0-9a-f]{64}", item_digest) is None:
+                    continue
+                if item_digest == digest:
+                    matches.append(
+                        {
+                            "periodKey": directory.name,
+                            "sha256": item_digest,
+                            "role": role,
+                            "roleKey": role_key or "current",
+                        }
+                    )
+        return matches
+
     def save_hot_intent_draft(
         self,
         customer_id: str,
@@ -258,6 +369,9 @@ class MonthlyReportCycleStore:
         data: Mapping[str, Any],
         *,
         source_files: Sequence[Mapping[str, Any]] = (),
+        source_checks: Mapping[str, Any] | None = None,
+        month_assertion: Mapping[str, Any] | None = None,
+        historical_source_check: Mapping[str, Any] | None = None,
     ) -> ReportCycleArtifactRecord:
         canonical_id = canonical_customer_id(customer_id)
         normalized_period = normalize_period_key(period_key)
@@ -294,6 +408,14 @@ class MonthlyReportCycleStore:
                 "sourceFiles": [dict(item) for item in source_files],
                 "dataSha256": _sha256(data_bytes),
             }
+            if source_checks is not None:
+                metadata["sourceChecks"] = dict(source_checks)
+            # 操作人的月份声明（仅声明，不代表系统已验证数据实际月份）。
+            if month_assertion is not None:
+                metadata["monthAssertion"] = dict(month_assertion)
+            # 跨月份重复文件检查（仅记录：命中月份 + SHA256 + 是否人工确认）
+            if historical_source_check is not None:
+                metadata["historicalSourceCheck"] = dict(historical_source_check)
             self._atomic_write(directory / HOT_INTENT_DATA_FILENAME, data_bytes)
             self._atomic_write(metadata_path, _json_bytes(metadata))
         return ReportCycleArtifactRecord(data=payload, metadata=metadata)
@@ -908,9 +1030,11 @@ class MonthlyReportCycleStore:
 __all__ = [
     "DATA_CLEANING_DATA_FILENAME",
     "DATA_CLEANING_METADATA_FILENAME",
+    "CURRENT_SOURCE_ROLE",
     "DEFAULT_MONTHLY_CYCLE_STORE_ROOT",
     "MONTHLY_DATA_CLEANING_SCHEMA_VERSION",
     "MONTHLY_HOT_INTENT_SCHEMA_VERSION",
+    "PREVIOUS_SOURCE_ROLE",
     "MonthlyDataCleaningConfirmedOverwriteError",
     "MonthlyHotIntentConfirmedOverwriteError",
     "MonthlyUnknownIssueStageAConfirmedOverwriteError",
@@ -925,4 +1049,5 @@ __all__ = [
     "UNKNOWN_ISSUE_FINAL_METADATA_FILENAME",
     "monthly_date_range",
     "normalize_period_key",
+    "sanitize_source_file_name",
 ]

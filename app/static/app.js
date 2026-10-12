@@ -69,6 +69,7 @@ const state = {
   officialPayload: null,
   previewPayload: null,
   isPreviewMode: false,
+  reuseAcknowledged: false,
 };
 
 const unknownState = {
@@ -221,6 +222,11 @@ const homeCustomerSelect = document.querySelector("#home-customer-select");
 const homeReportTypeSelect = document.querySelector("#home-report-type-select");
 const hotIntentCycleSelect = document.querySelector("#hot-intent-cycle-select");
 const hotIntentPeriodKey = document.querySelector("#hot-intent-period-key");
+const hotIntentMonthAssert = document.querySelector("#hot-intent-month-assert");
+const hotIntentMonthAssertBlock = document.querySelector("#hot-intent-month-assert-block");
+const hotIntentReuseWarning = document.querySelector("#hot-intent-reuse-warning");
+const hotIntentReuseWarningText = document.querySelector("#hot-intent-reuse-warning-text");
+const hotIntentReuseContinue = document.querySelector("#hot-intent-reuse-continue");
 const hotIntentConfirmButton = document.querySelector("#hot-intent-confirm-button");
 const hotIntentRetestButton = document.querySelector("#hot-intent-retest-button");
 const hotIntentExitPreviewButton = document.querySelector("#hot-intent-exit-preview-button");
@@ -410,6 +416,7 @@ function configureHotIntentMode() {
     state.current = null;
     state.previous = null;
     state.periodKey = "";
+    resetMonthAssertion();
     hotIntentPeriodKey.value = "";
     document.querySelectorAll("#view-hot-intent .dropzone").forEach((zone) => {
       zone.classList.remove("has-file");
@@ -444,6 +451,7 @@ function configureHotIntentMode() {
   state.isPreviewMode = false;
   resetResults();
   hideError();
+  syncMonthAssertionVisibility();
   updateReadiness();
   updateHotIntentMonthlyAccess();
 }
@@ -632,8 +640,11 @@ function enterHotIntentPreviewMode() {
   state.isPreviewMode = true;
   state.previewPayload = null;
   resetResults();
+  resetMonthAssertion();
+  syncMonthAssertionVisibility();
   hideError();
   updateHotIntentMonthlyAccess();
+  updateReadiness();
   showToast("已进入重新测试模式；测试结果不会覆盖正式热门意图结果。");
 }
 
@@ -650,8 +661,11 @@ function exitHotIntentPreviewMode() {
   } else {
     resetResults();
   }
+  resetMonthAssertion();
+  syncMonthAssertionVisibility();
   hideError();
   updateHotIntentMonthlyAccess();
+  updateReadiness();
   showToast("已返回正式数据。");
 }
 async function loadSelectedMonthlyHotIntentResult() {
@@ -800,6 +814,7 @@ function setFile(kind, file) {
   zone.querySelector(".file-name").textContent = file.name;
   zone.querySelector(".file-size").textContent = `${formatSize(file.size)} · 已选择，待分析`;
   syncDateError();
+  resetMonthAssertion();
   updateReadiness();
 }
 
@@ -813,6 +828,7 @@ function clearFile(kind) {
   zone.querySelector(".drop-empty").hidden = false;
   zone.querySelector(".file-selected").hidden = true;
   syncDateError();
+  resetMonthAssertion();
   updateReadiness();
 }
 
@@ -832,6 +848,56 @@ function getReadiness() {
   };
 }
 
+// 月份人工确认（仅崆峒胜境月报的正式分析；重新测试不受此约束）
+function monthAssertionRequired() {
+  return isMonthlyCycleMode() && !state.isPreviewMode;
+}
+
+function monthAssertionSatisfied() {
+  return Boolean(hotIntentMonthAssert && hotIntentMonthAssert.checked);
+}
+
+function resetMonthAssertion() {
+  if (hotIntentMonthAssert) hotIntentMonthAssert.checked = false;
+  // 月份/客户/文件变化时，跨月重复风险的二次确认同样立即失效
+  resetReuseAcknowledgement();
+}
+
+function syncMonthAssertionVisibility() {
+  if (!hotIntentMonthAssertBlock) return;
+  hotIntentMonthAssertBlock.hidden = !isMonthlyCycleMode();
+}
+
+// 跨月份重复文件风险（第三道防错）：命中后必须由操作人二次确认
+function resetReuseAcknowledgement() {
+  state.reuseAcknowledged = false;
+  if (hotIntentReuseWarning) hotIntentReuseWarning.hidden = true;
+}
+
+async function monthReuseRisk(response) {
+  try {
+    const payload = await response.clone().json();
+    const detail = payload?.detail;
+    if (detail && detail.code === "HISTORICAL_MONTH_REUSE_SUSPECTED") return detail;
+  } catch (_) {
+    // 非 JSON 响应按普通错误处理
+  }
+  return null;
+}
+
+function showMonthReuseWarning(detail) {
+  const months = (detail?.matched_months || []).map((value) => {
+    const match = /^(\d{4})-(\d{2})$/.exec(String(value));
+    return match ? `${match[1]}年${Number(match[2])}月` : String(value);
+  });
+  if (hotIntentReuseWarningText) {
+    hotIntentReuseWarningText.textContent = months.length
+      ? `当前本月文件与${months.join("、")}已确认的本月文件完全相同，请核实是否重复使用了历史月份数据。`
+      : (detail?.message || "当前本月文件与历史已确认月份的本月文件完全相同，请核实。");
+  }
+  if (hotIntentReuseWarning) hotIntentReuseWarning.hidden = false;
+}
+
 function syncDateError() {
   if (isMultiClientMonthlyMode() && !state.periodKey) showError("请选择报告月份。");
   else if (!isMultiClientMonthlyMode() && !state.selectedCycle) showError("请选择基础数据已经确认的报告周期。");
@@ -840,6 +906,7 @@ function syncDateError() {
 
 function updateReadiness() {
   const readiness = getReadiness();
+  const assertionMissing = monthAssertionRequired() && !monthAssertionSatisfied();
   const inputCount = Number(Boolean(state.current)) + Number(Boolean(state.previous)) + Number(readiness.periodReady);
   const readinessCount = 1 + Number(Boolean(state.current)) + Number(Boolean(state.previous)) + Number(readiness.periodReady);
   const percent = readinessCount * 25;
@@ -848,18 +915,21 @@ function updateReadiness() {
   document.querySelector("#score-value").textContent = String(percent);
   document.querySelector("#score-ring").style.background = `conic-gradient(var(--blue) 0 ${percent}%, #e2e8f0 ${percent}% 100%)`;
   document.querySelector("#readiness-title").textContent = readiness.allReady ? "可以开始分析" : "处理规则已就绪";
-  document.querySelector("#readiness-copy").textContent = readiness.allReady
-    ? (isMultiClientMonthlyMode() ? "文件和报告月份均已准备" : "文件和报告周期均已准备")
-    : (isMultiClientMonthlyMode() ? "请选择报告月份并补充两份文件" : "请选择已确认周期并补充两份文件");
+  document.querySelector("#readiness-copy").textContent = assertionMissing
+    ? "请勾选下方“我已核对”确认数据月份后再开始分析"
+    : readiness.allReady
+      ? (isMultiClientMonthlyMode() ? "文件和报告月份均已准备" : "文件和报告周期均已准备")
+      : (isMultiClientMonthlyMode() ? "请选择报告月份并补充两份文件" : "请选择已确认周期并补充两份文件");
   setRequirement("current", Boolean(state.current), "待上传", "已选择");
   setRequirement("previous", Boolean(state.previous), "待上传", "已选择");
   setRequirement("period", readiness.periodReady, "待选择", isMultiClientMonthlyMode() ? "已选择" : "基础数据已确认");
   setRequirement("rules", true, "待配置", "已配置");
 
-  analyzeButton.disabled = !readiness.allReady || state.isAnalyzing;
+  analyzeButton.disabled = !readiness.allReady || state.isAnalyzing || assertionMissing;
   const label = analyzeButton.querySelector("span");
   if (state.isAnalyzing) label.textContent = "正在分析…";
   else if (isMonthlyCycleMode() && state.isPreviewMode && readiness.allReady) label.textContent = "运行测试分析";
+  else if (assertionMissing) label.textContent = "请先确认数据月份";
   else if (state.analysisId) label.textContent = "重新分析";
   else if (readiness.allReady) label.textContent = "开始分析";
   else label.textContent = "请完成全部输入";
@@ -1029,6 +1099,10 @@ async function runAnalysis() {
     showError("该月份正式结果已确认；如需验证新文件，请先点击“重新测试”。");
     return;
   }
+  if (monthAssertionRequired() && !monthAssertionSatisfied()) {
+    showError("请先勾选“我已核对”确认数据月份后再开始分析。");
+    return;
+  }
 
   hideError();
   downloadButton.disabled = true;
@@ -1048,6 +1122,13 @@ async function runAnalysis() {
     formData.append("end_date", state.selectedCycle.end_date);
     formData.append("client", state.selectedCycle.client);
   }
+  if (monthAssertionRequired()) {
+    // 仅崆峒胜境月报的正式分析需要操作人的月份声明；服务端会再次强校验。
+    formData.append("month_asserted", "true");
+    formData.append("asserted_period_key", state.periodKey);
+    // 跨月重复文件风险的二次确认（服务端同样强校验，未确认不会生成草稿）
+    formData.append("reused_file_acknowledged", state.reuseAcknowledged ? "true" : "false");
+  }
 
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 120000);
@@ -1060,7 +1141,15 @@ async function runAnalysis() {
       body: formData,
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(await responseMessage(response));
+    if (!response.ok) {
+      const risk = await monthReuseRisk(response);
+      if (risk) {
+        // 跨月重复：提示风险并等待操作人二次确认，不生成草稿
+        showMonthReuseWarning(risk);
+        return;
+      }
+      throw new Error(await responseMessage(response));
+    }
 
     const payload = await response.json();
     state.analysisId = payload.analysis_id;
@@ -4331,6 +4420,7 @@ hotIntentPeriodKey.addEventListener("change", () => {
   state.previewPayload = null;
   state.officialPayload = null;
   resetResults();
+  resetMonthAssertion();
   if (isMonthlyCycleMode()) {
     renderHotIntentReview({ status: "missing", confirmed_at: null });
     if (state.periodKey) loadSelectedMonthlyHotIntentResult();
@@ -4340,6 +4430,12 @@ hotIntentPeriodKey.addEventListener("change", () => {
 });
 hotIntentConfirmButton.addEventListener("click", confirmHotIntentResult);
 hotIntentRetestButton.addEventListener("click", enterHotIntentPreviewMode);
+hotIntentMonthAssert.addEventListener("change", updateReadiness);
+hotIntentReuseContinue.addEventListener("click", () => {
+  state.reuseAcknowledged = true;
+  if (hotIntentReuseWarning) hotIntentReuseWarning.hidden = true;
+  runAnalysis();
+});
 hotIntentExitPreviewButton.addEventListener("click", exitHotIntentPreviewMode);
 unknownAnalyzeButton.addEventListener("click", runUnknownAnalysis);
 unknownDownloadButton.addEventListener("click", downloadUnknownResult);
@@ -4433,6 +4529,7 @@ document.querySelector("#mobile-menu").addEventListener("click", (event) => {
   event.currentTarget.setAttribute("aria-expanded", String(isOpen));
 });
 
+import("./manual-issues-panel.js?v=20261012");
 window.addEventListener("hashchange", () => navigate(window.location.hash.slice(1)));
 initializeWorkspaceConfiguration();
 updateReadiness();

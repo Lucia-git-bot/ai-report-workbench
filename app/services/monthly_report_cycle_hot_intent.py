@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from app.config.clients import canonical_customer_id
 from app.services.models import AnalysisResult, RankedIntent
 from app.services.monthly_report_cycle_store import (
+    CURRENT_SOURCE_ROLE,
     MONTHLY_HOT_INTENT_SCHEMA_VERSION,
     MonthlyReportCycleStore,
+    PREVIOUS_SOURCE_ROLE,
     monthly_date_range,
     normalize_period_key,
 )
@@ -41,6 +43,13 @@ def save_monthly_hot_intent_draft(
     store: MonthlyReportCycleStore | None = None,
     current_source: str | Path | None = None,
     previous_source: str | Path | None = None,
+    current_original_name: str | None = None,
+    previous_original_name: str | None = None,
+    current_uploaded_at: str | None = None,
+    previous_uploaded_at: str | None = None,
+    source_checks: Mapping[str, Any] | None = None,
+    month_assertion: Mapping[str, Any] | None = None,
+    historical_source_check: Mapping[str, Any] | None = None,
 ) -> ReportCycleArtifactRecord:
     canonical_id = canonical_customer_id(customer_id)
     normalized_period = normalize_period_key(period_key)
@@ -82,11 +91,33 @@ def save_monthly_hot_intent_draft(
     cycle_store = store or MonthlyReportCycleStore()
     sources = []
     if current_source is not None:
-        sources.append(cycle_store.source_file_metadata(current_source, role="本月热门意图源数据"))
+        sources.append(
+            cycle_store.source_file_metadata(
+                current_source,
+                role=CURRENT_SOURCE_ROLE,
+                role_key="current",
+                original_name=current_original_name,
+                uploaded_at=current_uploaded_at,
+            )
+        )
     if previous_source is not None:
-        sources.append(cycle_store.source_file_metadata(previous_source, role="上月热门意图源数据"))
+        sources.append(
+            cycle_store.source_file_metadata(
+                previous_source,
+                role=PREVIOUS_SOURCE_ROLE,
+                role_key="previous",
+                original_name=previous_original_name,
+                uploaded_at=previous_uploaded_at,
+            )
+        )
     return cycle_store.save_hot_intent_draft(
-        canonical_id, normalized_period, payload, source_files=sources
+        canonical_id,
+        normalized_period,
+        payload,
+        source_files=sources,
+        source_checks=source_checks,
+        month_assertion=month_assertion,
+        historical_source_check=historical_source_check,
     )
 
 

@@ -1452,12 +1452,35 @@ action只能是existing或new。disposition只能是：高频疑似新增问题�
         knowledge_items: Sequence[KnowledgeBaseItem],
     ) -> Sequence[AIMatchCandidate]:
         local_result = None
-        if self.settings.retrieval_mode in {"local_hybrid", "shadow"}:
-            local_result = self.local_retriever.retrieve(issue, knowledge_items)
-        if self.settings.retrieval_mode == "local_hybrid":
-            selected = local_result.candidates if local_result is not None else ()
+        selected: Sequence[KnowledgeBaseItem]
+        from app.services.hospital_unknown_issue_retrieval import (
+            HospitalRetrievalError,
+            select_hospital_candidates,
+        )
+
+        try:
+            hospital_selection = select_hospital_candidates(issue, knowledge_items)
+        except HospitalRetrievalError as exc:
+            # 本地检索失败必须明确报错，绝不回退到高 Token 的整库AI候选检索。
+            raise AIProcessingError(str(exc)) from exc
+        if hospital_selection is not None:
+            selected = hospital_selection.candidates
+            request_logger.info(
+                "Hospital local retrieval issue_id=%s kb_items=%s candidates=%s "
+                "limit=%s elapsed_ms=%.1f",
+                issue.issue_id,
+                hospital_selection.knowledge_item_count,
+                len(hospital_selection.candidates),
+                hospital_selection.candidate_limit,
+                hospital_selection.elapsed_ms,
+            )
         else:
-            selected = self._select_knowledge_candidates(issue, knowledge_items)
+            if self.settings.retrieval_mode in {"local_hybrid", "shadow"}:
+                local_result = self.local_retriever.retrieve(issue, knowledge_items)
+            if self.settings.retrieval_mode == "local_hybrid":
+                selected = local_result.candidates if local_result is not None else ()
+            else:
+                selected = self._select_knowledge_candidates(issue, knowledge_items)
         system_prompt = """你是医院知识库匹配审核助手。判断现有答案是否真正回答用户问题，而不是只判断文字相似。不得虚构医院事实。只输出JSON对象。
 
 每个候选按四项离散锚点评分：

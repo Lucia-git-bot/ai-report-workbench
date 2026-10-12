@@ -792,10 +792,25 @@ class ReportCycleStore:
             unknown_issue_status = unknown_issue.status
         except ReportCycleNotFoundError:
             unknown_issue_status = "missing"
+        # 同仁医院：AI 未知问题未确认时，若该周期已有「已确认的手动新增问题」，
+        # 周报按已确认放行；不伪造任何 AI 分析结果。
+        from app.services.manual_new_questions_store import (
+            ManualNewQuestionsStore,
+            resolve_unknown_issue_status,
+        )
+
+        manual_payload = None
+        try:
+            manual_payload = ManualNewQuestionsStore(self).load(
+                client, start_date, end_date
+            )
+        except Exception:  # 手动模块异常不得影响原有状态查询
+            manual_payload = None
+        ai_status = unknown_issue_status
         return {
             "cleanedData": cycle.status,
             "hotIntent": hot_intent_status,
-            "unknownIssue": unknown_issue_status,
+            "unknownIssue": resolve_unknown_issue_status(ai_status, manual_payload),
         }
 
     def list_cycles(self, *, require_confirmed: bool = False) -> list[ReportCycleRecord]:

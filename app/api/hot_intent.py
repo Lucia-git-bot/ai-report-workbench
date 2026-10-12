@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 import shutil
 import tempfile
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Mapping
@@ -40,6 +41,7 @@ from app.services.monthly_report_cycle_hot_intent import save_monthly_hot_intent
 from app.services.monthly_report_cycle_store import (
     MonthlyHotIntentConfirmedOverwriteError,
     MonthlyReportCycleStore,
+    sanitize_source_file_name,
 )
 from app.services.report_cycle_hot_intent import (
     confirm_hot_intent,
@@ -110,10 +112,12 @@ def _cleanup_results() -> None:
         _remove_result(analysis_id, output_path)
 
 
-def _request_error(code: str, message: str, status_code: int = 400) -> HTTPException:
+def _request_error(
+    code: str, message: str, status_code: int = 400, **details: Any
+) -> HTTPException:
     return HTTPException(
         status_code=status_code,
-        detail={"code": code, "message": message},
+        detail={"code": code, "message": message, **details},
     )
 
 
@@ -205,6 +209,137 @@ async def _save_upload(upload: UploadFile, destination: Path, label: str) -> Non
         raise
     except OSError as exc:
         raise UploadRequestError(f"{label}Excel上传失败，请重新选择文件后再试。") from exc
+
+
+def _utc_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _verify_distinct_source_files(
+    *,
+    current_path: Path,
+    previous_path: Path,
+    current_name: str | None,
+    previous_name: str | None,
+) -> dict[str, Any]:
+    """Refuse one workbook uploaded as both months and fingerprint the sources."""
+
+    current_sha256 = _file_sha256(current_path)
+    previous_sha256 = _file_sha256(previous_path)
+    if current_sha256 == previous_sha256:
+        raise _request_error(
+            "SAME_SOURCE_FILE",
+            "本月与上月使用了同一份文件（内容完全相同），已停止分析；请上传对应月份的两份文件。",
+            status.HTTP_400_BAD_REQUEST,
+            current_source={
+                "name": sanitize_source_file_name(current_name),
+                "sha256_prefix": current_sha256[:12],
+            },
+            previous_source={
+                "name": sanitize_source_file_name(previous_name),
+                "sha256_prefix": previous_sha256[:12],
+            },
+        )
+    return {
+        "currentSha256": current_sha256,
+        "previousSha256": previous_sha256,
+        "sameFile": False,
+        "checkedAt": _utc_timestamp(),
+    }
+
+
+def _require_month_assertion(
+    month_asserted: str | None,
+    asserted_period_key: str | None,
+    period_key: str,
+) -> dict[str, Any]:
+    """Require the operator's explicit month declaration for a new monthly run.
+
+    The declaration is stored as-is; the system never claims that it verified the
+    workbook's real data month.
+    """
+
+    asserted = str(month_asserted or "").strip().lower() in {"true", "1", "yes", "on"}
+    declared = str(asserted_period_key or "").strip()
+    if not asserted or declared != period_key:
+        raise _request_error(
+            "MONTH_ASSERTION_REQUIRED",
+            "请先勾选并确认数据月份：本月上传文件属于所选报告月份，上月上传文件属于上一自然月。",
+            status.HTTP_400_BAD_REQUEST,
+            period_key=period_key,
+            asserted_period_key=declared or None,
+        )
+    return {
+        "declaredMonth": declared,
+        "assertedAt": _utc_timestamp(),
+        "source": "operator_checkbox",
+    }
+
+
+def _month_display(period_key: str) -> str:
+    year, _, month = str(period_key or "").partition("-")
+    return f"{year}年{int(month)}月" if year.isdigit() and month.isdigit() else str(period_key)
+
+
+def _truthy_flag(value: str | None) -> bool:
+    return str(value or "").strip().lower() in {"true", "1", "yes", "on"}
+
+
+def _check_historical_month_reuse(
+    store: MonthlyReportCycleStore,
+    *,
+    customer_id: str,
+    period_key: str,
+    current_sha256: str,
+    acknowledged: str | None,
+) -> dict[str, Any]:
+    """Detect that this 本月 workbook equals another confirmed month's 本月 file.
+
+    A match is a risk signal, never a proven error: the run only proceeds after
+    the operator explicitly acknowledges it, and both the hit and the
+    acknowledgement are recorded in the new artifact's metadata.  The selected
+    report month is never changed automatically.
+    """
+
+    matches = store.find_confirmed_current_source_matches(
+        customer_id, sha256=current_sha256, exclude_period=period_key
+    )
+    checked_at = _utc_timestamp()
+    if not matches:
+        return {
+            "checkedAt": checked_at,
+            "currentSha256": current_sha256,
+            "matchedMonths": [],
+            "matches": [],
+        }
+    months = sorted({str(item["periodKey"]) for item in matches})
+    if not _truthy_flag(acknowledged):
+        raise _request_error(
+            "HISTORICAL_MONTH_REUSE_SUSPECTED",
+            "当前本月文件与"
+            + "、".join(_month_display(month) for month in months)
+            + "已确认的本月文件完全相同，请核实是否重复使用了历史月份数据。",
+            status.HTTP_409_CONFLICT,
+            period_key=period_key,
+            matched_months=months,
+            matched_sha256_prefix=current_sha256[:12],
+        )
+    return {
+        "checkedAt": checked_at,
+        "currentSha256": current_sha256,
+        "matchedMonths": months,
+        "matches": matches,
+        "acknowledgedAt": _utc_timestamp(),
+        "source": "operator_confirmation",
+    }
 
 
 def _number_for_json(value: Decimal) -> int | float:
@@ -527,6 +662,13 @@ async def preview_monthly_hot_intent(
         previous_path = job_directory / f"previous{excel_suffix(previous_upload.filename or '')}"
         await _save_upload(current_upload, current_path, "本月")
         await _save_upload(previous_upload, previous_path, "上月")
+        # 重新测试同样拦截“本月=上月同一文件”，但绝不写入或修改正式结果。
+        _verify_distinct_source_files(
+            current_path=current_path,
+            previous_path=previous_path,
+            current_name=current_upload.filename,
+            previous_name=previous_upload.filename,
+        )
 
         scenic_result, output_path = await run_in_threadpool(
             analyze_scenic_and_export,
@@ -584,6 +726,15 @@ async def analyze(
     customer_id: Annotated[str | None, Form(description="工作台客户ID")] = None,
     report_type: Annotated[str | None, Form(description="报告类型")] = None,
     period_key: Annotated[str | None, Form(description="月报月份，YYYY-MM")] = None,
+    month_asserted: Annotated[
+        str | None, Form(description="月份人工确认标记（true/false）")
+    ] = None,
+    asserted_period_key: Annotated[
+        str | None, Form(description="人工确认的报告月份，YYYY-MM")
+    ] = None,
+    reused_file_acknowledged: Annotated[
+        str | None, Form(description="跨月份重复文件二次确认（true/false）")
+    ] = None,
 ) -> dict[str, object]:
     job_directory: Path | None = None
     completed = False
@@ -597,10 +748,15 @@ async def analyze(
             raise UploadRequestError("当前客户与报告类型尚未接入热门意图分析。")
         if is_scenic_monthly and not (period_key or "").strip():
             raise UploadRequestError("请选择报告月份。")
+        month_assertion: dict[str, Any] | None = None
         if route in MONTHLY_CYCLE_ROUTES:
             normalized_period = (period_key or "").strip()
             _require_confirmed_monthly_cleaning(canonical_id, normalized_period)
             _ensure_monthly_hot_intent_writable(canonical_id, normalized_period)
+            # 月份人工确认：未确认、标记为假、或确认月份与请求月份不一致一律拒绝。
+            month_assertion = _require_month_assertion(
+                month_asserted, asserted_period_key, normalized_period
+            )
 
         current_label = "本月" if is_scenic_monthly else "本期"
         previous_label = "上月" if is_scenic_monthly else "上期"
@@ -640,7 +796,29 @@ async def analyze(
         output_path = job_directory / OUTPUT_FILENAME
 
         await _save_upload(current_upload, current_path, current_label)
+        current_uploaded_at = _utc_timestamp()
         await _save_upload(previous_upload, previous_path, previous_label)
+        previous_uploaded_at = _utc_timestamp()
+        source_checks: dict[str, Any] | None = None
+        historical_source_check: dict[str, Any] | None = None
+        if route in MONTHLY_CYCLE_ROUTES:
+            # 跨月份防错：同一份文件不得同时作为本月与上月。仅作用于会写入正式
+            # 月报工件的流程（崆峒胜境月报），周报与其他客户的月度分析保持原行为。
+            source_checks = _verify_distinct_source_files(
+                current_path=current_path,
+                previous_path=previous_path,
+                current_name=current_upload.filename,
+                previous_name=previous_upload.filename,
+            )
+            # 第三道防错：本月文件是否与同客户其他“已确认月份”的本月文件完全相同
+            # （命中只提示风险，需操作人二次确认后才允许继续；不会自动改月份）。
+            historical_source_check = _check_historical_month_reuse(
+                monthly_cycle_store,
+                customer_id=canonical_id,
+                period_key=normalized_period,
+                current_sha256=str(source_checks["currentSha256"]),
+                acknowledged=reused_file_acknowledged,
+            )
 
         if is_scenic_monthly:
             scenic_result, output_path = await run_in_threadpool(
@@ -669,6 +847,13 @@ async def analyze(
                     store=monthly_cycle_store,
                     current_source=current_path,
                     previous_source=previous_path,
+                    current_original_name=current_upload.filename,
+                    previous_original_name=previous_upload.filename,
+                    current_uploaded_at=current_uploaded_at,
+                    previous_uploaded_at=previous_uploaded_at,
+                    source_checks=source_checks,
+                    month_assertion=month_assertion,
+                    historical_source_check=historical_source_check,
                 )
                 response["cycle_binding"] = _cycle_binding(monthly_result)
         else:

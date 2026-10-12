@@ -109,6 +109,38 @@ def _satisfaction_for_report(
     return satisfaction
 
 
+def _load_unknown_issue_for_report(
+    cycle_store: ReportCycleStore, client: str, start_date: date, end_date: date
+):
+    """确认的 AI 结果优先；手动新增问题已确认时，允许使用尚未确认的 AI 结果。
+
+    这样「AI 未知问题分析未确认」的周期在有人工确认的手动新增问题后也能生成周报；
+    知识库等章节仍使用该周期真实的 unknown 结果，不伪造任何 AI 分析内容。
+    """
+
+    try:
+        return _confirmed_module(
+            cycle_store.load_unknown_issue, client, start_date, end_date, "未知问题确认"
+        )
+    except CycleWeeklyReportError as not_confirmed:
+        from app.services.manual_new_questions_store import (
+            ManualNewQuestionsStore,
+            is_confirmed,
+        )
+
+        try:
+            manual_payload = ManualNewQuestionsStore(cycle_store).load(
+                client, start_date, end_date
+            )
+        except Exception:
+            raise not_confirmed
+        if not is_confirmed(manual_payload):
+            raise not_confirmed
+        return cycle_store.load_unknown_issue(
+            client, start_date, end_date, require_confirmed=False
+        )
+
+
 def build_report_data_from_cycle(
     client: str,
     start_date: date,
@@ -124,7 +156,7 @@ def build_report_data_from_cycle(
     except ReportCycleNotConfirmedError:
         raise CycleWeeklyReportError("当前周期数据清洗仍待人工审核。") from None
     hot = _confirmed_module(cycle_store.load_hot_intent, client, start_date, end_date, "热门意图确认")
-    unknown = _confirmed_module(cycle_store.load_unknown_issue, client, start_date, end_date, "未知问题确认")
+    unknown = _load_unknown_issue_for_report(cycle_store, client, start_date, end_date)
 
     business = cleaned.cleaned_data["businessData"]
     stored_hot = hot.data["hotIntents"]
@@ -133,7 +165,22 @@ def build_report_data_from_cycle(
     knowledge = unknown.data["unknownIssues"].get("knowledgeBaseReportData")
     if not isinstance(knowledge, Mapping):
         raise CycleWeeklyReportError("当前周期未知问题结果缺少HTML所需的完整知识库数据。")
-    final_questions = unknown.data["unknownIssues"].get("finalNewQuestions")
+    # 合并「新增问题管理」中已人工确认的手动问题（独立文件，不写回 AI 产物）。
+    from app.services.manual_new_questions_store import (
+        ManualNewQuestionsStore,
+        confirmed_report_entries,
+        merge_with_ai_new_questions,
+    )
+
+    final_questions = merge_with_ai_new_questions(
+        unknown.data["unknownIssues"].get("finalNewQuestions"),
+        confirmed_report_entries(
+            client,
+            start_date,
+            end_date,
+            store=ManualNewQuestionsStore(cycle_store),
+        ),
+    )
     if not isinstance(final_questions, list):
         raise CycleWeeklyReportError("当前周期本期新增问题尚未完成人工确认。")
 

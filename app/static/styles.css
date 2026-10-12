@@ -846,6 +846,16 @@ svg { width: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-l
 .monthly-report-generate-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .monthly-report-generate-panel { flex-wrap: wrap; }
 .monthly-report-generate-panel #monthly-report-generation-message { width: 100%; }
+
+/* 热门意图：数据月份人工确认（最小增量样式，沿用既有配色） */
+.month-assertion { margin-top: 16px; padding: 14px 16px; border: 1px solid #dbe7e1; border-radius: 11px; background: #f7fcf9; display: grid; gap: 6px; }
+.month-assertion-check { display: flex; align-items: flex-start; gap: 9px; }
+.month-assertion-check input { width: 16px; height: 16px; margin: 1px 0 0; accent-color: #166746; flex: none; }
+.month-assertion-check span { color: #166746; font-size: 11px; font-weight: 700; line-height: 1.55; }
+.month-assertion p { margin: 0; color: #64748b; font-size: 9px; line-height: 1.55; }
+.month-assertion[data-risk="true"] { border-color: #f0d9a8; background: #fffbeb; }
+.month-assertion[data-risk="true"] .month-assertion-check span { color: #8a650b; }
+.month-assertion[data-risk="true"] button { justify-self: start; }
 .report-cycle-actions { margin-top: 14px; }
 .report-cycle-actions p { margin: 0; color: #64748b; font-size: 9px; }
 [data-report-monthly-only][hidden], [data-report-weekly-only][hidden] { display: none !important; }
