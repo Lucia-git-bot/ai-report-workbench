@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,7 @@ from app.services.report_html_generator import (
     ReportHtmlGenerationResult,
     generate_report_html,
 )
+from app.services.knowledge_base_snapshot_store import snapshot_identifier
 
 
 STANDARD_AI_READ_FILENAME = "AI读取数据表_自动生成.xlsx"
@@ -173,6 +175,16 @@ def _run_pipeline(
             output_path=report_data_path,
             new_questions=new_questions,
         )
+        report_data = dict(report_result.data)
+        source_files = report_data["basicInfo"]["sourceFiles"]
+        source_files["knowledgeBaseSnapshotId"] = snapshot_identifier(
+            report_data["basicInfo"]["clientName"],
+            report_data["knowledgeBase"],
+        )
+        report_data_path.write_text(
+            json.dumps(report_data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
     except ReportDataBuildError as exc:
         raise ReportDataStageError(str(exc)) from exc
     except (OSError, ValueError) as exc:
@@ -205,7 +217,7 @@ def _run_pipeline(
     )
     return WeeklyReportPipelineResult(
         output_path=html_result.output_path,
-        report_data=report_result.data,
+        report_data=report_data,
         ai_read_metrics=ai_result.metrics,
         ai_read_validation=ai_result.validation,
         report_data_checks=tuple(check.to_dict() for check in report_result.checks),

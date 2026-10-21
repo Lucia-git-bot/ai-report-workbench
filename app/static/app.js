@@ -246,6 +246,9 @@ const unknownResultPlaceholder = document.querySelector("#unknown-result-placeho
 const unknownAnalysisResults = document.querySelector("#unknown-analysis-results");
 const reportCycleSelect = document.querySelector("#report-cycle-select");
 const reportCycleGenerateButton = document.querySelector("#report-cycle-generate-button");
+const reportKnowledgeSnapshot = document.querySelector("#report-knowledge-snapshot");
+const reportKnowledgeSnapshotFile = document.querySelector("#report-knowledge-snapshot-file");
+const reportKnowledgeSnapshotButton = document.querySelector("#report-knowledge-snapshot-button");
 const reportGenerateButton = document.querySelector("#report-generate-button");
 const reportOpenButton = document.querySelector("#report-open-button");
 const reportDownloadButton = document.querySelector("#report-download-button");
@@ -3827,17 +3830,69 @@ function renderReportCycleReadiness() {
     item.querySelector("button").hidden = status === "confirmed";
     if (!firstIncomplete && status !== "confirmed") firstIncomplete = { label, status };
   });
-  const ready = Boolean(cycle) && !firstIncomplete;
+  const knowledgeStatus = cycle?.knowledge_base_status || "missing";
+  reportKnowledgeSnapshot.dataset.status = cycle ? knowledgeStatus : "missing";
+  document.querySelector("#report-knowledge-snapshot-copy").textContent = cycle
+    ? (cycle.knowledge_base_message || "尚未找到可用知识库快照。")
+    : "选择报告周期后读取已保存版本。";
+  reportKnowledgeSnapshotButton.disabled = !cycle || reportState.isGenerating;
+  const ready = Boolean(cycle) && !firstIncomplete && knowledgeStatus === "confirmed";
   const message = document.querySelector("#report-cycle-ready-message");
   message.dataset.status = ready ? "ready" : (cycle ? "blocked" : "empty");
   message.textContent = ready
     ? "周报数据已准备完成，可以生成周报。"
-    : cycle ? reportModuleHint(firstIncomplete.label, firstIncomplete.status) : "请选择一个报告周期。";
+    : cycle
+      ? firstIncomplete
+        ? reportModuleHint(firstIncomplete.label, firstIncomplete.status)
+        : "请先上传一次完整的AI知识库Excel并保存快照。"
+      : "请选择一个报告周期。";
   reportCycleGenerateButton.disabled = !ready || reportState.isGenerating;
   const label = reportCycleGenerateButton.querySelector("span");
   if (reportState.isGenerating) label.textContent = "正在生成周报…";
   else if (ready) label.textContent = reportState.reportId ? "重新生成周报" : "生成周报";
   else label.textContent = "等待数据准备完成";
+}
+
+async function uploadKnowledgeBaseSnapshot(file) {
+  const cycle = reportState.selectedCycle;
+  if (!cycle || !file || reportState.isGenerating) return;
+  if (!isValidExcel(file)) {
+    showReportError("仅支持 XLS / XLSX Excel 文件。");
+    return;
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    showReportError("知识库Excel不能超过50 MB。");
+    return;
+  }
+  hideReportError();
+  reportKnowledgeSnapshotButton.disabled = true;
+  reportKnowledgeSnapshotButton.querySelector("span").textContent = "正在保存知识库…";
+  const formData = new FormData();
+  formData.append("client", cycle.client);
+  formData.append("start_date", cycle.start_date);
+  formData.append("end_date", cycle.end_date);
+  formData.append("knowledge_base_file", file);
+  try {
+    const response = await fetch("/api/v1/weekly-report/knowledge-base/upload", {
+      method: "POST",
+      body: formData,
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = await response.json();
+    cycle.knowledge_base_status = "confirmed";
+    cycle.knowledge_base_message = payload.message;
+    cycle.knowledge_base_snapshot_id = payload.snapshot_id;
+    cycle.knowledge_base_item_count = payload.item_count;
+    resetReportResult();
+    renderReportCycleReadiness();
+    showToast(`知识库快照已保存，共${formatNumber(payload.item_count)}条。`);
+  } catch (error) {
+    showReportError(/fetch/i.test(error.message) ? "无法连接本地知识库服务，请确认服务正在运行。" : error.message);
+  } finally {
+    reportKnowledgeSnapshotFile.value = "";
+    reportKnowledgeSnapshotButton.querySelector("span").textContent = "上传知识库Excel";
+    reportKnowledgeSnapshotButton.disabled = !reportState.selectedCycle || reportState.isGenerating;
+  }
 }
 
 function selectReportCycle(value) {
@@ -3987,6 +4042,8 @@ function updateReportReadiness() {
 function setReportGenerating(isGenerating) {
   reportState.isGenerating = isGenerating;
   reportCycleSelect.disabled = isGenerating;
+  reportKnowledgeSnapshotButton.disabled = isGenerating || !reportState.selectedCycle;
+  reportKnowledgeSnapshotFile.disabled = isGenerating;
   reportCycleGenerateButton.setAttribute("aria-busy", String(isGenerating));
   reportCycleGenerateButton.classList.toggle("loading", isGenerating);
   reportGenerateButton.setAttribute("aria-busy", String(isGenerating));
@@ -4017,6 +4074,10 @@ async function runCycleReportGeneration() {
   const incomplete = REPORT_MODULES.find(([, field]) => reportState.selectedCycle[field] !== "confirmed");
   if (incomplete) {
     showReportError(reportModuleHint(incomplete[2], reportState.selectedCycle[incomplete[1]]));
+    return;
+  }
+  if (reportState.selectedCycle.knowledge_base_status !== "confirmed") {
+    showReportError("请先上传并保存本周期使用的AI知识库Excel。");
     return;
   }
   hideReportError();
@@ -4445,6 +4506,8 @@ unknownEditButton.addEventListener("click", editConfirmedUnknownResult);
 unknownAddCustomButton.addEventListener("click", addCustomUnknownQuestion);
 reportCycleSelect.addEventListener("change", () => selectReportCycle(reportCycleSelect.value));
 reportCycleGenerateButton.addEventListener("click", runCycleReportGeneration);
+reportKnowledgeSnapshotButton.addEventListener("click", () => reportKnowledgeSnapshotFile.click());
+reportKnowledgeSnapshotFile.addEventListener("change", () => uploadKnowledgeBaseSnapshot(reportKnowledgeSnapshotFile.files[0]));
 document.querySelectorAll("[data-report-go]").forEach((button) => {
   button.addEventListener("click", () => goToReportModule(button.dataset.reportGo));
 });

@@ -761,6 +761,15 @@
                 <div data-report-module="hotIntent" data-status="missing"><i></i><div><b>热门意图分析</b><small>正在读取状态</small></div><button type="button" data-report-go="hot-intent">去处理</button></div>
                 <div data-report-module="unknownIssue" data-status="missing"><i></i><div><b>未知问题分析</b><small>正在读取状态</small></div><button type="button" data-report-go="unknown-issue">去处理</button></div>
               </div>
+              <div class="report-knowledge-snapshot" id="report-knowledge-snapshot" data-status="loading">
+                <div><b>AI知识库快照</b><small id="report-knowledge-snapshot-copy">正在读取已保存版本…</small></div>
+                <div class="report-knowledge-upload">
+                  <input type="file" id="report-knowledge-snapshot-file" accept=".xlsx,.xls" hidden />
+                  <button class="secondary-button" type="button" id="report-knowledge-snapshot-button">
+                    <span>上传知识库Excel</span>
+                  </button>
+                </div>
+              </div>
               <div class="report-cycle-ready-message" id="report-cycle-ready-message" data-status="empty">请选择一个报告周期。</div>
               <div class="analysis-error" id="report-generation-error" role="alert" hidden></div>
               <div class="panel-actions report-cycle-actions">

@@ -2117,10 +2117,6 @@
       font-weight: 900;
     }
 
-    .kb-answer[rowspan] {
-      vertical-align: middle;
-    }
-
     @media print {
       .pptx-overview-layout,
       .pptx-two-col {
@@ -8035,8 +8031,8 @@
 
   function renderKnowledgeBase(data) {
     const kb = data.knowledgeBase;
-    const newCount = kb.rows.filter(row => row.isNew).length;
-    const adjustedCount = kb.rows.filter(row => row.isAdjusted).length;
+    const newCount = fmtPlain(kb.newEntryCount);
+    const adjustedCount = fmtPlain(kb.adjustedEntryCount);
     return `<section class="section" id="knowledge-base">
       <div class="section-header">
         <span class="section-index">06</span>
@@ -8045,9 +8041,8 @@
           <p class="summary">\u540c\u4ec1\u533b\u9662AI\u5ba2\u670d\u77e5\u8bc6\u5e93\u5408\u96c6\u6761\u76ee\u660e\u7ec6\u3002</p>
         </div>
       </div>
-      <div class="kb-search-hint">\u63d0\u793a\uff1a<span style="display:inline-block;width:20px;height:12px;background:#ffe0e0;border:1px solid #e57373;border-radius:2px;margin:0 6px;vertical-align:middle;"></span> \u6d45\u7ea2\u8272\u5e95\u7eb9\u4e3a\u672c\u5468\u65b0\u589e\u6761\u76ee\uff08\u5171${fmtPlain(newCount)}\u6761\uff09\uff1b<span style="display:inline-block;width:20px;height:12px;background:#fff2cc;border:1px solid #d6b656;border-radius:2px;margin:0 6px;vertical-align:middle;"></span> \u9ec4\u8272\u5e95\u7eb9\u4e3a\u672c\u5468\u8c03\u6574\u6761\u76ee\uff08\u5171${fmtPlain(adjustedCount)}\u6761\uff09\u3002</div>
 <div class="panel accent-teal">
-  <h3>\u77e5\u8bc6\u5e93\u5168\u91cf\u660e\u7ec6\uff08\u5171${fmtPlain(kb.rows.length)}\u6761\uff0c\u5176\u4e2d\u672c\u5468\u65b0\u589e${fmtPlain(newCount)}\u6761\u3001\u8c03\u6574${fmtPlain(adjustedCount)}\u6761\uff09</h3>
+  <h3>\u77e5\u8bc6\u5e93\u5168\u91cf\u660e\u7ec6\uff08\u5171${fmtPlain(kb.rows.length)}\u6761\uff0c\u5176\u4e2d\u672c\u5468\u65b0\u589e${newCount}\u6761\u3001\u8c03\u6574${adjustedCount}\u6761\uff09</h3>
   <div class="kb-search-hint">\u63d0\u793a\uff1a\u53ef\u4f7f\u7528\u6d4f\u89c8\u5668Ctrl+F\u641c\u7d22\u5173\u952e\u8bcd\u67e5\u627e\u6761\u76ee\u3002</div>
   <div class="table-slot">
     <table class="kb-table">
@@ -8063,17 +8058,9 @@
   }
 
   function renderKbRows(rows) {
-    return rows.map((row, index) => {
-      const number = Number(row.no);
-      const isMergedStart = number === 47;
-      const isMergedHidden = number > 47 && number <= 54;
-      const answerCell = isMergedStart
-        ? `<td class="kb-answer" rowspan="8">${esc(row.answer)}</td>`
-        : isMergedHidden
-          ? ""
-          : `<td class="kb-answer">${esc(row.answer)}</td>`;
+    return rows.map((row) => {
       const rowClass = row.isNew ? ' class="kb-new-row"' : (row.isAdjusted ? ' class="kb-adjust-row"' : "");
-      return `<tr${rowClass}><td>${esc(row.no)}</td><td>${esc(row.intent)}</td>${answerCell}</tr>`;
+      return `<tr${rowClass}><td>${esc(row.no)}</td><td>${esc(row.intent)}</td><td class="kb-answer">${esc(row.answer)}</td></tr>`;
     }).join("\n");
   }
 

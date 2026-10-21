@@ -139,8 +139,24 @@ class ReportHtmlGeneratorUnitTests(unittest.TestCase):
 
         rows = result.template_view_data["knowledgeBase"]["rows"]
         self.assertEqual(sum(bool(row["isNew"]) for row in rows), 17)
-        self.assertIn("kb.rows.filter(row => row.isNew).length", html)
+        self.assertEqual(result.template_view_data["knowledgeBase"]["newEntryCount"], 17)
+        self.assertIn("const newCount = fmtPlain(kb.newEntryCount)", html)
         self.assertIn("row.isNew ? ' class=\"kb-new-row\"'", html)
+        template = FIXED_TEMPLATE.read_text(encoding="utf-8")
+        self.assertNotIn("浅红色底纹为本周新增条目", template)
+        self.assertNotIn("黄色底纹为本周调整条目", template)
+        self.assertIn("Ctrl+F", template)
+
+    def test_knowledge_rows_have_no_hardcoded_cell_merging(self) -> None:
+        template = FIXED_TEMPLATE.read_text(encoding="utf-8")
+        self.assertNotIn("isMergedStart", template)
+        self.assertNotIn("isMergedHidden", template)
+        self.assertNotIn('rowspan="8"', template)
+        self.assertIn(
+            '<tr${rowClass}><td>${esc(row.no)}</td><td>${esc(row.intent)}</td>'
+            '<td class="kb-answer">${esc(row.answer)}</td></tr>',
+            template,
+        )
 
     def test_conflicting_intent_total_stops_generation(self) -> None:
         invalid = copy.deepcopy(self.source)
@@ -183,8 +199,15 @@ class ReportHtmlGeneratorUnitTests(unittest.TestCase):
 @unittest.skipUnless(HISTORICAL_FILES_AVAILABLE, "历史固定模板或report-data样例不可用")
 class HistoricalReportHtmlGeneratorTests(unittest.TestCase):
     @unittest.skipUnless(PROVIDED_TEMPLATE.is_file(), "用户提供的原始固定模板不可用")
-    def test_bundled_template_is_byte_identical_to_provided_template(self) -> None:
-        self.assertEqual(FIXED_TEMPLATE.read_bytes(), PROVIDED_TEMPLATE.read_bytes())
+    def test_bundled_template_keeps_provided_report_data_block_contract(self) -> None:
+        bundled = FIXED_TEMPLATE.read_text(encoding="utf-8")
+        provided = PROVIDED_TEMPLATE.read_text(encoding="utf-8")
+        self.assertEqual(
+            len(bundled.split('<script id="report-data" type="application/json">')),
+            len(provided.split('<script id="report-data" type="application/json">')),
+        )
+        self.assertEqual(bundled.count("<style>"), provided.count("<style>"))
+        self.assertEqual(bundled.count("<section"), provided.count("<section"))
 
     def test_historical_template_generation(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

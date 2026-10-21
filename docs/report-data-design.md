@@ -210,7 +210,7 @@ V1 不保存邀评数、邀评率或参评率；好评率仅由已确认的参�
 | `knowledgeBase.items[]` | array | 知识库有效条目全集 | `Sheet1` 有效行 | 否 | 保持源文件顺序 | 否 |
 | `knowledgeBase.items[].sequenceNumber` | integer/null | 原始序号 | `Sheet1` / `序号` | 否 | — | 是 |
 | `knowledgeBase.items[].originalQuestion` | string/null | 原始问题/意图名称 | `Sheet1` / `意图名称` | 否 | 不改写 | 是 |
-| `knowledgeBase.items[].originalAnswer` | string/null | 原始答案 | `Sheet1` / `回复答案` | 否 | 不改写；合并单元格组需在读取层正确关联 | 是 |
+| `knowledgeBase.items[].originalAnswer` | string/null | 原始答案 | `Sheet1` / `回复答案` | 否 | 不改写；逐行读取原始单元格值，不向下填充合并区域 | 是 |
 | `knowledgeBase.items[].status` | string/null | 原始状态 | 可选 `状态` 字段 | 否 | 缺失时为 `null` | 是 |
 | `knowledgeBase.items[].remark` | string/null | 原始备注 | 可选 `备注` 字段 | 否 | 缺失时为 `null` | 是 |
 | `knowledgeBase.items[].isNew` | boolean | 是否本期新增 | 状态、备注、变更标记或状态备注列 | 是 | 任一标记列包含“新增”时为 `true`，否则为 `false` | 否 |

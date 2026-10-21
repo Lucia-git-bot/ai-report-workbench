@@ -324,13 +324,20 @@ def validate_report_data_for_html(report_data: Mapping[str, Any]) -> tuple[HtmlV
 
     knowledge = report_data["knowledgeBase"]
     rows = knowledge["items"]
-    _assert_equal("知识库总条数", knowledge["totalEntries"], len(rows))
-    _assert_equal("知识库新增数量", knowledge["newEntryCount"], sum(bool(row["isNew"]) for row in rows))
-    _assert_equal(
-        "知识库调整数量",
-        knowledge["adjustedEntryCount"],
-        sum(bool(row["isAdjusted"]) for row in rows),
-    )
+    if knowledge["totalEntries"] is not None:
+        _assert_equal("知识库总条数", knowledge["totalEntries"], len(rows))
+    if knowledge["newEntryCount"] is not None:
+        _assert_equal(
+            "知识库新增数量",
+            knowledge["newEntryCount"],
+            sum(bool(row["isNew"]) for row in rows),
+        )
+    if knowledge["adjustedEntryCount"] is not None:
+        _assert_equal(
+            "知识库调整数量",
+            knowledge["adjustedEntryCount"],
+            sum(bool(row["isAdjusted"]) for row in rows),
+        )
     _check(
         checks,
         "knowledge-base-reconciled",
@@ -567,6 +574,8 @@ def build_template_view_data(
             ],
         },
         "knowledgeBase": {
+            "newEntryCount": knowledge["newEntryCount"],
+            "adjustedEntryCount": knowledge["adjustedEntryCount"],
             "rows": [
                 {
                     "no": _rank_text(row["sequenceNumber"]),
@@ -698,7 +707,8 @@ def _validate_generated_html(
 
     source_kb = source_data["knowledgeBase"]
     embedded_kb = embedded["knowledgeBase"]["rows"]
-    _assert_equal("HTML知识库条数", len(embedded_kb), source_kb["totalEntries"])
+    if source_kb["totalEntries"] is not None:
+        _assert_equal("HTML知识库条数", len(embedded_kb), source_kb["totalEntries"])
     for index, (source_row, target_row) in enumerate(zip(source_kb["items"], embedded_kb), start=1):
         if source_row["originalQuestion"] != target_row["intent"]:
             raise ReportDataConsistencyError(f"知识库第{index}条原始问题在HTML映射中发生变化。")

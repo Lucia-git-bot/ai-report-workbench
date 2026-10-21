@@ -1488,21 +1488,6 @@ def parse_hot_intent_workbook(
         workbook.close()
 
 
-def _merged_cell_value(sheet, row: int, column: int) -> object:
-    value = sheet.cell(row=row, column=column).value
-    if value is not None:
-        return value
-    for merged_range in sheet.merged_cells.ranges:
-        if (
-            merged_range.min_row <= row <= merged_range.max_row
-            and merged_range.min_col <= column <= merged_range.max_col
-        ):
-            return sheet.cell(
-                row=merged_range.min_row, column=merged_range.min_col
-            ).value
-    return None
-
-
 def _optional_header(normalized: Sequence[str], keyword: str) -> int | None:
     return next((index for index, value in enumerate(normalized) if keyword in value), None)
 
@@ -1510,7 +1495,7 @@ def _optional_header(normalized: Sequence[str], keyword: str) -> int | None:
 def _knowledge_marker_columns(normalized: Sequence[str]) -> tuple[int, ...]:
     """Return every existing status/remark column that can carry change markers."""
 
-    keywords = ("状态", "备注", "变更标记")
+    keywords = ("状态", "备注", "变更标记", "新增", "调整")
     return tuple(
         index
         for index, value in enumerate(normalized)
@@ -1582,9 +1567,9 @@ def parse_knowledge_base_workbook(
             if sequence_number == 0:
                 raise WorkbookValidationError(f"知识库第{row_number}行序号必须大于0。")
 
-            answer_value = _merged_cell_value(
-                selected_sheet, row_number, columns["回复答案"] + 1
-            )
+            answer_value = selected_sheet.cell(
+                row=row_number, column=columns["回复答案"] + 1
+            ).value
             status_column = columns["状态"]
             remark_column = columns["备注"]
             status_value = (
@@ -1603,9 +1588,9 @@ def parse_knowledge_base_workbook(
                 str(value)
                 for column in columns["标记列"]
                 if (
-                    value := _merged_cell_value(
-                        selected_sheet, row_number, int(column) + 1
-                    )
+                    value := selected_sheet.cell(
+                        row=row_number, column=int(column) + 1
+                    ).value
                 )
                 is not None
             )
@@ -1842,6 +1827,7 @@ def build_report_data_with_checks(
                 "mainDataWorkbook": _source_name(call_ai_excel),
                 "hotIntentWorkbook": _source_name(hot_intent_excel),
                 "knowledgeBaseWorkbook": _source_name(knowledge_base_excel),
+                "knowledgeBaseSnapshotId": None,
             },
         },
         "callOverview": call_data["callOverview"],

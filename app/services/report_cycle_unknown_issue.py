@@ -20,6 +20,7 @@ from app.services.report_cycle_store import (
     ReportCycleIntegrityError,
     ReportCycleStore,
 )
+from app.services.knowledge_base_snapshot_store import KnowledgeBaseSnapshotStore
 
 
 class UnknownIssueCycleBindingError(ReportCycleIntegrityError):
@@ -208,9 +209,13 @@ def save_unknown_issue_draft(
         sources.append(
             cycle_store.source_file_metadata(knowledge_source, role="AI知识库源数据")
         )
-    return cycle_store.save_unknown_issue_draft(
+    record = cycle_store.save_unknown_issue_draft(
         client, start_date, end_date, payload, source_files=sources
     )
+    KnowledgeBaseSnapshotStore(cycle_store).bind_from_unknown_issue(
+        client, start_date, end_date
+    )
+    return record
 
 
 def update_final_new_questions(

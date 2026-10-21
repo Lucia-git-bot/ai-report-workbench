@@ -37,6 +37,7 @@ from app.services.report_data_builder import (
     _rate_change_payload,
     validate_report_data,
 )
+from app.services.knowledge_base_snapshot_store import KnowledgeBaseSnapshotStore
 
 
 class ReportCycleCleaningError(Exception):
@@ -407,6 +408,37 @@ def _canonical_history_payload(report_data: Mapping[str, Any]) -> dict[str, Any]
     }
 
 
+def _persist_history_knowledge_snapshot(
+    report_data: Mapping[str, Any], *, store: ReportCycleStore
+) -> None:
+    """Migrate an embedded historical knowledge base into an immutable snapshot."""
+
+    knowledge = report_data.get("knowledgeBase")
+    if not isinstance(knowledge, Mapping) or not knowledge.get("items"):
+        return
+    basic = report_data["basicInfo"]
+    start = date.fromisoformat(basic["reportPeriod"]["startDate"])
+    end = date.fromisoformat(basic["reportPeriod"]["endDate"])
+    source_files = basic.get("sourceFiles") or {}
+    snapshot_store = KnowledgeBaseSnapshotStore(store)
+    snapshot = snapshot_store._persist(
+        basic["clientName"],
+        knowledge,
+        source_file_name=str(source_files.get("knowledgeBaseWorkbook") or "historical report-data"),
+        source_sha256=hashlib.sha256(
+            json.dumps(
+                list(knowledge.get("items") or []),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest(),
+        source_size=0,
+        created_at=f"{end.isoformat()}T23:59:59Z",
+    )
+    snapshot_store.bind(basic["clientName"], start, end, snapshot.snapshot_id)
+
+
 def _validate_restored_history(restored: Mapping[str, Any]) -> None:
     business = restored.get("businessData")
     missing: list[str] = []
@@ -675,6 +707,12 @@ def initialize_history_cycle(
     }
     source_metadata = [_source_metadata_for_payload(source, role=source_role)]
     draft = cycle_store.save_draft(cleaned_data, source_files=source_metadata)
+    try:
+        _persist_history_knowledge_snapshot(payload, store=cycle_store)
+    except (OSError, ValueError):
+        # Historical initialization must not fail because its source report did
+        # not embed a canonical knowledge-base section.
+        pass
     period = draft.cleaned_data["reportPeriod"]
     return cycle_store.confirm(
         str(draft.cleaned_data["client"]),

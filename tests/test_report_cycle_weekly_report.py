@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.services.report_cycle_cleaner import initialize_history_cycle
 from app.services.report_cycle_store import ReportCycleStore
+from app.services.knowledge_base_snapshot_store import KnowledgeBaseSnapshotStore
 from app.services.report_cycle_weekly_report import (
     CycleWeeklyReportError,
     build_report_data_from_cycle,
@@ -34,6 +35,7 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
         self.start = date.fromisoformat(period["startDate"])
         self.end = date.fromisoformat(period["endDate"])
         self.assertEqual(initialized.status, "confirmed")
+        self.knowledge_store = KnowledgeBaseSnapshotStore(self.store)
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -155,6 +157,91 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
         with self.assertRaisesRegex(CycleWeeklyReportError, "未知问题确认仍待人工审核"):
             build_report_data_from_cycle(self.client, self.start, self.end, store=self.store)
 
+    def test_confirmed_manual_questions_generate_without_ai_unknown_issue(self) -> None:
+        from app.services.manual_new_questions_store import ManualNewQuestionsStore
+
+        self._save_hot()
+        manual = ManualNewQuestionsStore(self.store)
+        manual.add(
+            self.client,
+            self.start,
+            self.end,
+            [
+                "陪诊服务有没有？怎么申请？",
+                "您好，想问下同仁医院能不能校准血压计？",
+                "请问如果安排住院，会提前多久通知我？",
+            ],
+        )
+        knowledge_source = self.root / "knowledge-base.xlsx"
+        from tests.test_unknown_issue_processor import create_knowledge_workbook
+
+        create_knowledge_workbook(
+            knowledge_source,
+            rows=[["陪诊服务如何申请？", "请通过院内服务台咨询。"], ["血压计能否校准？", "请咨询门诊服务台。"]],
+        )
+        snapshot = self.knowledge_store.save_workbook(
+            self.client, knowledge_source, created_at="2026-10-18T00:00:00Z"
+        )
+        self.knowledge_store.bind(self.client, self.start, self.end, snapshot.snapshot_id)
+
+        result = generate_weekly_report_from_cycle(
+            self.client,
+            self.start,
+            self.end,
+            self.root / "manual-only.html",
+            store=self.store,
+        )
+
+        self.assertEqual(
+            result.report_data["newQuestions"],
+            [
+                "陪诊服务有没有？怎么申请？",
+                "您好，想问下同仁医院能不能校准血压计？",
+                "请问如果安排住院，会提前多久通知我？",
+            ],
+        )
+        self.assertEqual(
+            result.report_data["knowledgeBase"],
+            {
+                key: value
+                for key, value in snapshot.knowledge.items()
+                if key != "changeCountsKnown"
+            },
+        )
+        self.assertEqual(
+            result.report_data["basicInfo"]["sourceFiles"]["knowledgeBaseWorkbook"],
+            "knowledge-base.xlsx",
+        )
+        self.assertEqual(
+            result.report_data["basicInfo"]["sourceFiles"]["knowledgeBaseSnapshotId"],
+            snapshot.snapshot_id,
+        )
+        self.assertTrue(result.html_result.output_path.is_file())
+        html = result.html_result.output_path.read_text(encoding="utf-8")
+        for question in result.report_data["newQuestions"]:
+            self.assertIn(question, html)
+        self.assertFalse(
+            (self.store.cycle_directory(self.client, self.start, self.end) / "unknown-issue.json").exists()
+        )
+
+    def test_ai_and_manual_new_questions_remain_merged_and_deduplicated(self) -> None:
+        from app.services.manual_new_questions_store import ManualNewQuestionsStore
+
+        self._ready(questions=["AI确认问题", "共同问题"])
+        manual = ManualNewQuestionsStore(self.store)
+        manual.add(
+            self.client,
+            self.start,
+            self.end,
+            ["共同问题", "手动确认问题"],
+        )
+
+        actual = build_report_data_from_cycle(
+            self.client, self.start, self.end, store=self.store
+        )
+
+        self.assertEqual(actual["newQuestions"], ["AI确认问题", "共同问题", "手动确认问题"])
+
     def test_reopened_unknown_issue_blocks_weekly_report_until_reconfirmed(self) -> None:
         self._ready(questions=["如何办理转院？"])
         self.store.reopen_unknown_issue_for_edit(self.client, self.start, self.end)
@@ -221,10 +308,58 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
         self.assertEqual(html_satisfaction["previousReviews"], 1)
         self.assertEqual(html_satisfaction["previousPositive"], 1)
 
-    def test_knowledge_base_comes_from_unknown_issue_cycle_artifact(self) -> None:
+    def test_knowledge_base_comes_from_independent_cycle_snapshot(self) -> None:
         self._ready()
         actual = build_report_data_from_cycle(self.client, self.start, self.end, store=self.store)
         self.assertEqual(actual["knowledgeBase"], self.expected["knowledgeBase"])
+        snapshot = self.knowledge_store.resolve_for_cycle(
+            self.client, self.start, self.end
+        )
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(
+            actual["basicInfo"]["sourceFiles"]["knowledgeBaseSnapshotId"],
+            snapshot.snapshot_id,
+        )
+
+    def test_bound_snapshot_is_stable_after_newer_version_is_uploaded(self) -> None:
+        from tests.test_unknown_issue_processor import create_knowledge_workbook
+
+        self._save_hot()
+        self._save_unknown()
+        first_source = self.root / "knowledge-v1.xlsx"
+        second_source = self.root / "knowledge-v2.xlsx"
+        create_knowledge_workbook(first_source, rows=[["问题V1", "答案V1"]])
+        create_knowledge_workbook(second_source, rows=[["问题V2", "答案V2"]])
+        first = self.knowledge_store.save_workbook(
+            self.client, first_source, created_at="2026-10-18T00:00:00Z"
+        )
+        self.knowledge_store.bind(
+            self.client, self.start, self.end, first.snapshot_id
+        )
+        before = build_report_data_from_cycle(
+            self.client, self.start, self.end, store=self.store
+        )
+        before_copy = copy.deepcopy(before)
+        second = self.knowledge_store.save_workbook(
+            self.client, second_source, created_at="2026-11-01T00:00:00Z"
+        )
+        self.knowledge_store.bind(
+            self.client, self.start, self.end, second.snapshot_id
+        )
+        after = build_report_data_from_cycle(
+            self.client, self.start, self.end, store=self.store
+        )
+
+        self.assertEqual(before_copy["knowledgeBase"]["items"][0]["originalQuestion"], "问题V1")
+        self.assertEqual(after["knowledgeBase"]["items"][0]["originalQuestion"], "问题V2")
+        self.assertEqual(
+            before_copy["basicInfo"]["sourceFiles"]["knowledgeBaseSnapshotId"],
+            first.snapshot_id,
+        )
+        self.assertEqual(
+            after["basicInfo"]["sourceFiles"]["knowledgeBaseSnapshotId"],
+            second.snapshot_id,
+        )
 
     def test_canonical_report_data_preserves_knowledge_change_flags(self) -> None:
         knowledge = copy.deepcopy(self.expected["knowledgeBase"])
@@ -234,6 +369,14 @@ class ReportCycleWeeklyReportTests(unittest.TestCase):
         knowledge["adjustedEntryCount"] = 1
         self._save_hot()
         self._save_unknown(knowledge=knowledge)
+        self.knowledge_store.bind(
+            self.client,
+            self.start,
+            self.end,
+            self.knowledge_store.import_from_unknown_issue(
+                self.client, self.start, self.end
+            ).snapshot_id,
+        )
 
         actual = build_report_data_from_cycle(
             self.client, self.start, self.end, store=self.store

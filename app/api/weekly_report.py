@@ -30,6 +30,10 @@ from app.services.report_cycle_weekly_report import (
     generate_weekly_report_from_cycle,
 )
 from app.services.report_cycle_store import ReportCycleStore, ReportCycleStoreError
+from app.services.knowledge_base_snapshot_store import (
+    KnowledgeBaseSnapshotError,
+    KnowledgeBaseSnapshotStore,
+)
 
 
 router = APIRouter(prefix="/weekly-report", tags=["weekly-report"])
@@ -59,6 +63,21 @@ class GenerateFromCycleRequest(BaseModel):
     end_date: date
 
 
+def _knowledge_status(client: str, start_date: date, end_date: date) -> dict[str, object]:
+    try:
+        return KnowledgeBaseSnapshotStore(cycle_store).describe_for_cycle(
+            client, start_date, end_date
+        )
+    except Exception as exc:
+        logger.warning("周期知识库快照状态读取失败：%s", exc)
+        return {
+            "status": "error",
+            "message": str(exc),
+            "snapshotId": None,
+            "itemCount": None,
+        }
+
+
 @router.get("/report-cycles")
 async def report_cycles() -> dict[str, object]:
     """List real stored cycles and their three module readiness states."""
@@ -71,6 +90,7 @@ async def report_cycles() -> dict[str, object]:
             start = date.fromisoformat(period["startDate"])
             end = date.fromisoformat(period["endDate"])
             statuses = cycle_store.module_statuses(cleaned["client"], start, end)
+            knowledge = _knowledge_status(cleaned["client"], start, end)
             cycles.append({
                 "client": cleaned["client"],
                 "start_date": period["startDate"],
@@ -79,7 +99,12 @@ async def report_cycles() -> dict[str, object]:
                 "cleaned_data_status": statuses["cleanedData"],
                 "hot_intent_status": statuses["hotIntent"],
                 "unknown_issue_status": statuses["unknownIssue"],
-                "ready": all(value == "confirmed" for value in statuses.values()),
+                "knowledge_base_status": knowledge["status"],
+                "knowledge_base_message": knowledge["message"],
+                "knowledge_base_snapshot_id": knowledge["snapshotId"],
+                "knowledge_base_item_count": knowledge["itemCount"],
+                "ready": all(value == "confirmed" for value in statuses.values())
+                and knowledge["status"] == "confirmed",
             })
         return {"cycles": cycles}
     except ReportCycleStoreError:
@@ -87,6 +112,84 @@ async def report_cycles() -> dict[str, object]:
         raise _request_error(
             "CYCLE_LIST_FAILED", "报告周期列表读取失败，请稍后重试。", 500
         ) from None
+
+
+@router.get("/knowledge-base")
+async def knowledge_base_status(
+    client: str,
+    start_date: date,
+    end_date: date,
+) -> dict[str, object]:
+    """Return the knowledge-base snapshot bound to one confirmed cycle."""
+
+    try:
+        cycle_store.load_cycle(client, start_date, end_date, require_confirmed=True)
+        knowledge = _knowledge_status(client, start_date, end_date)
+        return {
+            "client": client,
+            "report_period": {
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+            },
+            "status": knowledge["status"],
+            "message": knowledge["message"],
+            "snapshot_id": knowledge["snapshotId"],
+            "item_count": knowledge["itemCount"],
+            "source_file_name": knowledge.get("sourceFileName"),
+        }
+    except ReportCycleStoreError as exc:
+        raise _request_error(
+            "CYCLE_NOT_READY", str(exc), status.HTTP_409_CONFLICT
+        ) from None
+
+
+@router.post("/knowledge-base/upload")
+async def upload_knowledge_base(
+    client: Annotated[str, Form(description="报告周期客户")],
+    start_date: Annotated[date, Form(description="报告周期开始日期")],
+    end_date: Annotated[date, Form(description="报告周期结束日期")],
+    knowledge_base_file: Annotated[
+        UploadFile | None, File(description="完整AI知识库Excel")
+    ] = None,
+) -> dict[str, object]:
+    """Persist a complete knowledge-base snapshot and bind it to one cycle."""
+
+    job_directory: Path | None = None
+    try:
+        cycle_store.load_cycle(client, start_date, end_date, require_confirmed=True)
+        upload = _validate_upload(knowledge_base_file, "AI知识库全集Excel")
+        job_directory = _TEMP_ROOT / uuid4().hex
+        upload_directory = job_directory / "knowledge-base"
+        upload_directory.mkdir(parents=True, exist_ok=False)
+        destination = upload_directory / _safe_upload_name(
+            upload.filename or "knowledge-base.xlsx", "knowledge-base.xlsx"
+        )
+        await _save_upload(upload, destination, "AI知识库全集Excel")
+        store = KnowledgeBaseSnapshotStore(cycle_store)
+        snapshot = await run_in_threadpool(
+            store.save_workbook, client, destination
+        )
+        await run_in_threadpool(
+            store.bind, client, start_date, end_date, snapshot.snapshot_id
+        )
+        return {
+            "status": "confirmed",
+            "message": f"知识库已保存，共{snapshot.item_count}条。",
+            "snapshot_id": snapshot.snapshot_id,
+            "item_count": snapshot.item_count,
+            "source_file_name": snapshot.source_file_name,
+        }
+    except KnowledgeBaseSnapshotError as exc:
+        raise _request_error("KNOWLEDGE_BASE_INVALID", str(exc)) from None
+    except UploadRequestError as exc:
+        raise _request_error("INVALID_INPUT", str(exc)) from None
+    except ReportCycleStoreError as exc:
+        raise _request_error("CYCLE_NOT_READY", str(exc), status.HTTP_409_CONFLICT) from None
+    finally:
+        if knowledge_base_file is not None:
+            await knowledge_base_file.close()
+        if job_directory is not None:
+            shutil.rmtree(job_directory, ignore_errors=True)
 
 
 def _request_error(code: str, message: str, status_code: int = 400) -> HTTPException:
@@ -133,7 +236,7 @@ def _safe_upload_name(filename: str, fallback: str) -> str:
 async def _save_upload(upload: UploadFile, destination: Path, label: str) -> None:
     total_size = 0
     try:
-        destination.parent.mkdir(parents=True, exist_ok=False)
+        destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("wb") as output:
             while chunk := await upload.read(1024 * 1024):
                 total_size += len(chunk)

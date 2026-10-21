@@ -142,6 +142,14 @@
           "x-isCalculated": false,
           "x-formula": null,
           "x-nullable": true
+        },
+        "knowledgeBaseSnapshotId": {
+          "type": ["string", "null"],
+          "description": "本份报告固定使用的不可变知识库快照标识。",
+          "x-dataSource": "周期知识库快照绑定",
+          "x-isCalculated": false,
+          "x-formula": null,
+          "x-nullable": true
         }
       }
     },

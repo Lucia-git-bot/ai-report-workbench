@@ -100,15 +100,14 @@ class HistoricalReportDataBuilderTests(unittest.TestCase):
         self.assertEqual(intents["longTail"]["items"][0]["rank"], 21)
         self.assertEqual(intents["longTail"]["items"][-1]["rank"], 104)
 
-    def test_historical_knowledge_base_preserves_merged_answer(self) -> None:
+    def test_historical_knowledge_base_reads_merged_answers_by_raw_row(self) -> None:
         knowledge = self.data["knowledgeBase"]
         self.assertEqual(knowledge["totalEntries"], 482)
         self.assertEqual(knowledge["newEntryCount"], 0)
         self.assertEqual(knowledge["adjustedEntryCount"], 0)
-        self.assertEqual(
-            knowledge["items"][46]["originalAnswer"],
-            knowledge["items"][47]["originalAnswer"],
-        )
+        self.assertIsNotNone(knowledge["items"][46]["originalAnswer"])
+        for item in knowledge["items"][47:54]:
+            self.assertIsNone(item["originalAnswer"])
         self.assertIsNone(knowledge["items"][405]["sequenceNumber"])
 
     def test_empty_new_questions_and_all_required_checks(self) -> None:
@@ -241,6 +240,56 @@ class ReportDataValidationUnitTests(unittest.TestCase):
         self.assertEqual(
             [item["originalAnswer"] for item in result["items"]],
             [f"答案{index}" for index in range(1, 8)],
+        )
+
+    def test_knowledge_d_column_new_and_adjust_markers_are_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "knowledge-d-column.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "同仁医院知识库"
+            sheet.append(["序号", "意图名称", "回复答案", "新增/调整"])
+            rows = [
+                [1, "问题1", "答案1", "10.20新增"],
+                [2, "问题2", "答案2", "新增"],
+                [3, "问题3", "答案3", "调整"],
+                [4, "问题4", "答案4", None],
+            ]
+            for row in rows:
+                sheet.append(row)
+            workbook.save(path)
+            workbook.close()
+
+            result = parse_knowledge_base_workbook(path)
+
+        self.assertEqual(result["totalEntries"], 4)
+        self.assertEqual(result["newEntryCount"], 2)
+        self.assertEqual(result["adjustedEntryCount"], 1)
+        self.assertEqual(
+            [(item["isNew"], item["isAdjusted"]) for item in result["items"]],
+            [(True, False), (True, False), (False, True), (False, False)],
+        )
+
+    def test_knowledge_merged_answer_is_not_filled_down(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "knowledge-merged-answer.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "知识库"
+            sheet.append(["序号", "意图名称", "回复答案", "新增/调整"])
+            sheet.append([1, "问题1", "合并答案", None])
+            sheet.append([2, "问题2", None, None])
+            sheet.append([3, "问题3", None, None])
+            sheet.merge_cells("C2:C4")
+            workbook.save(path)
+            workbook.close()
+
+            result = parse_knowledge_base_workbook(path)
+
+        self.assertEqual(result["totalEntries"], 3)
+        self.assertEqual(
+            [item["originalAnswer"] for item in result["items"]],
+            ["合并答案", None, None],
         )
 
 

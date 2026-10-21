@@ -90,12 +90,14 @@ class WeeklyReportCycleFrontendTests(unittest.TestCase):
         self.assertIn("payload.download_url", source)
         self.assertIn("renderReportResult(payload)", source)
 
-    def test_old_cycle_business_error_is_shown_without_upload_fallback(self) -> None:
+    def test_knowledge_base_snapshot_is_required_before_cycle_generation(self) -> None:
         self.assertIn("showReportError(message)", self._cycle_generation_source())
         service = (PROJECT_ROOT / "app" / "services" / "report_cycle_weekly_report.py").read_text(encoding="utf-8")
-        self.assertIn("当前周期未知问题结果缺少HTML所需的完整知识库数据。", service)
+        self.assertIn("当前周期尚未绑定可用的AI知识库快照。", service)
         primary = PAGE[PAGE.index('id="view-weekly-report"'):PAGE.index('id="report-legacy-workflow"')]
-        self.assertNotIn("AI知识库全集", primary)
+        self.assertIn('id="report-knowledge-snapshot-file"', primary)
+        self.assertIn('fetch("/api/v1/weekly-report/knowledge-base/upload"', SCRIPT)
+        self.assertIn('knowledge_base_status !== "confirmed"', SCRIPT)
 
 
 if __name__ == "__main__":
